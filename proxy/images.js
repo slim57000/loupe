@@ -10,7 +10,10 @@
 // - un seul visiteur ne peut pas occuper tous les emplacements : au plus `perIpMax` relais en cours par
 //   adresse IP (les suivants patientent en file courte, puis 429) ;
 // - délais : en-têtes amont (15 s), inactivité (8 s sans aucun octet lu ni vidé vers le visiteur) et
-//   plafond total (60 s). Un lecteur trop lent est coupé, une requête abandonnée ne part jamais en amont.
+//   plafond total (60 s). Un lecteur trop lent est coupé, une requête abandonnée ne part jamais en amont ;
+// - cadence : deux départs vers le même hôte officiel sont espacés (200 ms par défaut, voir server.js) ;
+// - ETag : calculé d'après ce que l'AMONT annonce (ETag, Last-Modified, longueur), jamais d'après la seule adresse ;
+//   un 304 n'est donné qu'après avoir revérifié ces en-têtes en amont (corps annulé, aucune image lue).
 
 const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
@@ -37,8 +40,24 @@ function sniffImageType(bytes) {
   return null;
 }
 
-function etagFor(object) {
-  return `W/"${crypto.createHash('sha1').update(object.imageUrl).digest('hex').slice(0, 20)}"`;
+// Une heure : une image remplacée en amont est revue au plus tard une heure après (et la liste elle-même
+// est relue toutes les 6 heures).
+const CACHE_CONTROL = 'public, max-age=3600';
+
+// ETag d'après les validateurs de l'amont. Sans aucun validateur (ni ETag, ni Last-Modified, ni longueur),
+// aucun ETag : jamais de 304 sur la seule foi de l'adresse.
+function etagFor(object, response) {
+  const validators = ['etag', 'last-modified', 'content-length'].map((name) => response.headers.get(name) || '');
+  if (!validators.some(Boolean)) return null;
+  const seed = [object.imageUrl, ...validators].join('\n');
+  return `W/"${crypto.createHash('sha1').update(seed).digest('hex').slice(0, 20)}"`;
+}
+
+// « If-None-Match » peut porter plusieurs valeurs ; comparaison faible (le préfixe W/ ne compte pas).
+function noneMatch(header, etag) {
+  if (!header || !etag) return false;
+  const bare = (value) => value.trim().replace(/^W\//, '');
+  return String(header).split(',').some((value) => bare(value) === bare(etag));
 }
 
 function fail(res, status, code, headers = {}) {
@@ -53,6 +72,8 @@ function createImageRouter({
   store,
   policy,
   gate,
+  pacer = null,
+  paceWaitMs = 5_000,
   limiter,
   log,
   fetchImpl,
@@ -85,9 +106,12 @@ function createImageRouter({
       clearTimeout(idle);
       idle = setTimeout(expire, ms);
     };
-    arm(headerTimeoutMs);
     let handle;
     try {
+      // Cadence vers l'hôte officiel : on attend notre tour AVANT d'ouvrir la requête (la tâche est vide, rien ne
+      // peut fuir si le visiteur part pendant l'attente). File pleine ou attente trop longue : 503 « busy ».
+      if (pacer) await pacer.schedule(url.hostname, () => undefined, { signal: controller.signal, startWithinMs: paceWaitMs });
+      arm(headerTimeoutMs);
       handle = await openRequest(url.toString(), {
         policy,
         timeoutMs: totalTimeoutMs,
@@ -112,6 +136,15 @@ function createImageRouter({
       }
       if (!response.body) return fail(res, 502, 'image_unavailable');
 
+      // Validation : l'ETag vient des en-têtes amont qu'on vient de lire. Même validateur => le visiteur a déjà
+      // la bonne image : 304, corps amont annulé (rien n'est téléchargé ni transmis).
+      const etag = etagFor(object, response);
+      if (noneMatch(req.headers['if-none-match'], etag)) {
+        await response.body.cancel().catch(() => {});
+        res.status(304).set({ ETag: etag, 'Cache-Control': CACHE_CONTROL }).end();
+        return undefined;
+      }
+
       const reader = response.body.getReader();
       // Premiers octets : on ne répond qu'après avoir vérifié que c'est bien une image autorisée.
       let first = Buffer.alloc(0);
@@ -129,12 +162,12 @@ function createImageRouter({
 
       res.status(200).set({
         'Content-Type': sniffed,
-        'Cache-Control': 'public, max-age=86400',
-        ETag: etagFor(object),
+        'Cache-Control': CACHE_CONTROL,
         'X-Content-Type-Options': 'nosniff',
         'Content-Security-Policy': 'sandbox',
         'Content-Disposition': 'inline'
       });
+      if (etag) res.set('ETag', etag);
       if (length !== null && !response.headers.get('content-encoding')) res.set('Content-Length', String(length));
       if (req.method === 'HEAD') {
         await reader.cancel().catch(() => {});
@@ -167,8 +200,9 @@ function createImageRouter({
         return;
       }
       // Une redirection vers un hôte non autorisé est un défaut de l'amont : 502, pas 403.
-      if (!timedOut) log.warn('image_relay_failed', { id: object.id, reason: error.code || error.message });
+      if (!timedOut && error.code !== 'busy') log.warn('image_relay_failed', { id: object.id, reason: error.code || error.message });
       if (error.code === 'timeout') fail(res, 504, 'timeout');
+      else if (error.code === 'busy') fail(res, 503, 'busy', { 'Retry-After': '3' });
       else fail(res, 502, 'image_unavailable');
     } finally {
       clearTimeout(idle);
@@ -188,11 +222,6 @@ function createImageRouter({
     } catch {
       return fail(res, 403, 'host_not_allowed');
     }
-    const etag = etagFor(object);
-    if (req.headers['if-none-match'] === etag) {
-      return res.status(304).set({ ETag: etag, 'Cache-Control': 'public, max-age=86400' }).end();
-    }
-
     // Visiteur parti : on quitte la file, rien ne part vers l'amont.
     const gone = new AbortController();
     const onClose = () => {

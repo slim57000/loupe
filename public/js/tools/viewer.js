@@ -49,7 +49,10 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
     'aria-label': `${alt}. ${t('viewer.canvasHelp')}`
   });
   const box = h('div', { class: 'viewer-box', hidden: true });
-  const message = h('p', { class: 'viewer-message', role: 'status' }, t('viewer.loading'));
+  // the message of the picture; when the picture fails, a "Try again" button comes with it
+  const messageText = h('span', null, t('viewer.loading'));
+  const retryButton = h('button', { type: 'button', class: 'btn btn-secondary', hidden: true, onClick: () => tryAgain() }, icon('reset'), t('common.tryAgain'));
+  const message = h('div', { class: 'viewer-message', role: 'status' }, messageText, retryButton);
   const stage = h('div', { class: 'viewer-stage' }, canvas, box, message);
   const hint = h('p', { class: 'viewer-hint', 'aria-live': 'polite' }, t('viewer.hintMove'));
 
@@ -338,7 +341,7 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
   // ---------- loading ----------
 
   let destroyed = false;
-  const retry = createRetry({ reload: () => { image.src = src; }, isCancelled: () => destroyed });
+  let retry = createRetry({ reload: () => { image.src = src; }, isCancelled: () => destroyed });
   const loadedPromise = new Promise((resolve) => {
     image.onload = () => {
       loaded = true;
@@ -349,13 +352,27 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
     image.onerror = () => {
       if (!destroyed && retry()) return; // a busy server: try again a little later
       failed = true;
-      message.textContent = t('viewer.error');
-      for (const button of element.querySelectorAll('button')) button.disabled = true;
+      message.hidden = false;
+      messageText.textContent = t('viewer.error');
+      retryButton.hidden = false;
+      for (const button of element.querySelectorAll('button')) if (button !== retryButton) button.disabled = true;
       hint.hidden = true;
       onError();
       resolve(false);
     };
   });
+
+  /** The person pressed "Try again": a fresh series of tries, the tools come back when the picture does. */
+  function tryAgain() {
+    if (destroyed) return;
+    failed = false;
+    retry = createRetry({ reload: () => { image.src = src; }, isCancelled: () => destroyed });
+    messageText.textContent = t('viewer.loading');
+    retryButton.hidden = true;
+    for (const button of element.querySelectorAll('button')) button.disabled = false;
+    hint.hidden = false;
+    image.src = src;
+  }
   image.decoding = 'async';
   image.src = src;
 

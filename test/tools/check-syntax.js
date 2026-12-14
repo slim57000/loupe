@@ -78,4 +78,23 @@ for (const file of targets) {
 }
 const hasInterface = fs.existsSync(path.join(ROOT, 'public', 'js'));
 process.stdout.write(`${targets.length} fichier(s) JavaScript vérifié(s)${hasInterface ? '' : ' (public/js absent : ignoré)'}, ${failures} erreur(s).\n`);
+
+// Scripts de déploiement : `bash -n` (syntaxe seulement, rien n'est exécuté). Ignoré si bash est absent (Windows sans Git Bash).
+if (process.argv.length <= 2) {
+  const directory = path.join(ROOT, 'deploy');
+  const scripts = fs.existsSync(directory) ? fs.readdirSync(directory).filter((name) => name.endsWith('.sh')).map((name) => path.join(directory, name)) : [];
+  let shellFailures = 0;
+  let checked = 0;
+  for (const script of scripts) {
+    const result = spawnSync('bash', ['-n', script], { encoding: 'utf8' });
+    if (result.error) break;
+    checked += 1;
+    if (result.status !== 0) {
+      shellFailures += 1;
+      process.stderr.write(`ERREUR de syntaxe : ${path.relative(ROOT, script)}\n${(result.stderr || '').trim()}\n`);
+    }
+  }
+  failures += shellFailures;
+  process.stdout.write(`${checked} script(s) shell vérifié(s) (bash -n), ${shellFailures} erreur(s).\n`);
+}
 process.exit(failures ? 1 : 0);

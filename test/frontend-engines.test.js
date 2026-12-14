@@ -165,3 +165,71 @@ test('country names from public data are turned into codes, so they can be shown
   assert.equal(countryCodeFromName(''), '');
   assert.equal(countryCodeFromName(null), '');
 });
+
+test('a title that the server only guessed, and that is one generic word, gives no search to start from', async () => {
+  const { buildQueries } = await lib('queries.js');
+  // "Blanket" alone finds every blanket: the field stays empty until the person types or confirms words
+  assert.deepEqual(buildQueries({ title: 'Blanket', titleGuessed: true }), []);
+  assert.deepEqual(buildQueries({ title: 'Tiles', titleGuessed: true, words: '', brand: '' }), []);
+  // two meaningful words are kept, and so is an official title of one word
+  assert.equal(buildQueries({ title: 'Blue lunch box', titleGuessed: true })[0].text, 'Blue lunch box');
+  assert.equal(buildQueries({ title: 'Blanket', titleGuessed: false })[0].text, 'Blanket');
+  // what the person types or confirms is always used, and a guessed single word is not added to it
+  const withBrand = buildQueries({ title: 'Blanket', titleGuessed: true, brand: 'Marazzi' });
+  assert.equal(withBrand[0].text, 'Marazzi');
+  assert.equal(withBrand.some((query) => query.id === 'title'), false);
+});
+
+test('the numbers to call in immediate danger: all four, the one of the browser region first', async () => {
+  const { emergencyNumbers, regionOf } = await lib('help.js');
+  const numbers = (languages) => emergencyNumbers(languages).map((group) => group.number);
+  // never one single number: the program of the object says nothing about where the person is
+  for (const languages of [[], ['en'], ['fr-FR'], ['es-MX'], ['xx'], undefined, 'en-GB']) {
+    assert.deepEqual([...numbers(languages)].sort(), ['000', '112', '911', '999'], JSON.stringify(languages));
+  }
+  assert.equal(numbers(['en-US'])[0], '911');
+  assert.equal(numbers(['en'])[0], '911');
+  assert.equal(numbers(['fr-CA', 'fr'])[0], '911');
+  assert.equal(numbers(['fr-FR'])[0], '112');
+  assert.equal(numbers(['de'])[0], '112');
+  assert.equal(numbers(['es-ES'])[0], '112');
+  assert.equal(numbers(['en-GB'])[0], '999');
+  assert.equal(numbers(['en-AU'])[0], '000');
+  assert.equal(numbers(['zh-CN', 'fr-FR'])[0], '112', 'the first language that points to a region is used');
+  assert.equal(regionOf('fr-CA'), 'CA');
+  assert.equal(regionOf('fr'), 'FR');
+  assert.equal(regionOf(''), '');
+  assert.deepEqual(emergencyNumbers(['en-US']).find((group) => group.number === '911').regions, ['US', 'CA']);
+});
+
+test('a loading problem (lost connection) is told apart from a bug', async () => {
+  const { isLoadProblem } = await lib('connection.js');
+  assert.equal(isLoadProblem(new TypeError('Failed to fetch dynamically imported module: https://x/views/list.js')), true);
+  assert.equal(isLoadProblem(new TypeError('Importing a module script failed.')), true);
+  assert.equal(isLoadProblem(new Error('error loading dynamically imported module')), true);
+  assert.equal(isLoadProblem(new TypeError('Load failed')), true);
+  assert.equal(isLoadProblem(new Error('anything'), false), true, 'the browser says it is offline');
+  assert.equal(isLoadProblem(new TypeError("Cannot read properties of undefined (reading 'x')"), true), false);
+  assert.equal(isLoadProblem(null, true), false);
+});
+
+test('the hotlines are only home pages of the organizations, with texts that promise nothing we cannot check', async () => {
+  const fs = require('node:fs');
+  const { HOTLINES } = await lib('hotlines.js');
+  for (const line of HOTLINES) {
+    const url = new URL(line.url);
+    assert.equal(url.protocol, 'https:');
+    assert.equal(url.pathname, '/', `${line.id}: no deep link`);
+    assert.equal(url.search + url.hash, '');
+  }
+  const dir = path.join(__dirname, '..', 'public', 'i18n');
+  for (const file of fs.readdirSync(dir).filter((name) => /^[a-z]{2}\.json$/.test(name))) {
+    const catalog = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+    const text = Object.entries(catalog).filter(([key]) => key.startsWith('hotline.') || key.startsWith('help.')).map(([, value]) => value).join('\n');
+    // nothing about an answer time, a result or a promise made on behalf of an organization
+    assert.doesNotMatch(text, /\b(within|24 ?h|24 hours|guarantee|will answer|always answer)\b/i, file);
+  }
+  const fr = JSON.parse(fs.readFileSync(path.join(dir, 'fr.json'), 'utf8'));
+  assert.match(fr['hotline.cybertipca.name'], /Cyberaide/);
+  assert.match(fr['hotline.cybertipca.short'], /Cyberaide/);
+});

@@ -303,7 +303,7 @@ a.card:hover { border-color: var(--primary); }
 .viewer-canvas.is-inverted { --fi: invert(1); }
 .viewer-box { position: absolute; border: 3px solid #ffd34d; outline: 2px solid #1d2b36; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45); pointer-events: none; }
 .viewer-box[hidden] { display: none; }
-.viewer-message { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; margin: 0; padding: 1rem; text-align: center; color: var(--muted); }
+.viewer-message { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.8rem; margin: 0; padding: 1rem; text-align: center; color: var(--muted); }
 .viewer-message[hidden] { display: none; }
 .viewer-hint { color: var(--muted); margin: 0.5rem 0 0.2rem; }
 .viewer-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; margin-top: 0.6rem; }
@@ -321,7 +321,7 @@ a.card:hover { border-color: var(--primary); }
 .tool[aria-pressed="true"] { background: var(--primary); color: var(--primary-text); }
 .viewer .btn-small { margin-top: 0.5rem; }
 
-.tool-cards { display: grid; gap: 0.8rem; margin-top: 1rem; }
+.tool-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.8rem; margin-top: 1rem; }
 .tool-card { background: var(--surface); border: 2px solid var(--line); border-radius: var(--radius); }
 .tool-card[open] { border-color: var(--primary); }
 .tool-card summary {
@@ -338,9 +338,9 @@ a.card:hover { border-color: var(--primary); }
 .tool-card-body > p:first-child { margin-top: 0.8rem; }
 
 .engine-list { list-style: none; padding: 0; margin: 0.6rem 0; display: grid; gap: 0.6rem; }
-.engine-row { display: flex; flex-wrap: nowrap; align-items: center; gap: 0.5rem 0.6rem; }
+.engine-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.6rem; min-width: 0; }
 .step-number { display: inline-flex; align-items: center; justify-content: center; width: 2.2rem; height: 2.2rem; border-radius: 50%; background: var(--surface-2); font-weight: 800; flex: none; }
-.engine-link { flex: 1 1 auto; min-width: 0; max-width: 14rem; }
+.engine-link { flex: 1 1 8rem; min-width: 0; max-width: 14rem; }
 .engine-row .check { flex: none; }
 .button-row { list-style: none; padding: 0; margin: 0.3rem 0 0.6rem; display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.6rem 0; }
@@ -379,7 +379,14 @@ a.card:hover { border-color: var(--primary); }
 .help-box { margin: 1.6rem 0 1rem; border-color: var(--info-line); background: var(--info-bg); color: var(--info-text); box-shadow: none; }
 .help-title { display: flex; align-items: flex-start; gap: 0.6rem; font-size: 1.25rem; margin-bottom: 0.5rem; }
 .help-title .icon { margin-top: 0.15em; }
-.help-emergency { font-weight: 800; }
+.help-emergency { font-weight: 800; margin-bottom: 0.3rem; }
+.emergency-list { list-style: none; padding: 0; margin: 0 0 0.8rem; display: grid; gap: 0.2rem; }
+.emergency-number { display: inline-block; min-width: 3.6rem; font-size: 1.4rem; font-weight: 800; }
+.help-box:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+/* a short line at the top of the search step, leading to the help */
+.help-short { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.8rem; margin: 0 0 0.8rem; padding: 0.5rem 0.8rem; border: 2px solid var(--info-line); border-radius: var(--radius); background: var(--info-bg); color: var(--info-text); }
+.help-short p { margin: 0; flex: 1 1 12rem; min-width: 0; }
+.help-short .btn { flex: none; }
 .help-box a { color: inherit; }
 .help-box .btn { background: var(--surface); color: var(--primary); }
 .help-box .muted { color: inherit; }

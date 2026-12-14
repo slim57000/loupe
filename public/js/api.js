@@ -144,19 +144,25 @@ export async function lookupBrand(query) {
   const q = String(query ?? '').trim().slice(0, 80);
   if (!q) throw new ApiError('bad');
   const raw = await getJson(`/api/brand?q=${encodeURIComponent(q)}`, BRAND_TIMEOUT_MS);
-  const matches = (Array.isArray(raw?.matches) ? raw.matches : []).slice(0, 3).map((m) => ({
+  // the contract: "matches" is a list and "openFacts" is an object or null, never absent. An empty or odd
+  // answer (a page of a proxy, "{}", "null") is "we could not check", never "nothing found".
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.matches) || raw.openFacts === undefined) {
+    throw new ApiError('bad');
+  }
+  const matches = raw.matches.slice(0, 3).map((m) => ({
     label: textOrEmpty(m?.label, 100),
     description: textOrEmpty(m?.description, 200),
     originCountries: (Array.isArray(m?.originCountries) ? m.originCountries : []).map((c) => textOrEmpty(c, 60)).filter(Boolean).slice(0, 4),
     source: textOrEmpty(m?.source, 30) || 'wikidata'
   })).filter((m) => m.label);
-  const facts = raw?.openFacts && typeof raw.openFacts === 'object' ? raw.openFacts : null;
-  // a partly failed check ("warnings", "incomplete") is NOT the same as "nothing found"
-  const warnings = (Array.isArray(raw?.warnings) ? raw.warnings : []).map((w) => textOrEmpty(w, 60)).filter(Boolean).slice(0, 5);
+  const facts = raw.openFacts && typeof raw.openFacts === 'object' && !Array.isArray(raw.openFacts) ? raw.openFacts : null;
+  // a partly failed check ("warnings", "incomplete", or no answer from Open Food Facts: openFacts null)
+  // is NOT the same as "nothing found"
+  const warnings = (Array.isArray(raw.warnings) ? raw.warnings : []).map((w) => textOrEmpty(w, 60)).filter(Boolean).slice(0, 5);
   const list = (value) => (Array.isArray(value) ? value.map((v) => textOrEmpty(v, 60)).filter(Boolean).slice(0, 8) : []);
   return {
     query: q,
-    incomplete: warnings.length > 0 || raw?.incomplete === true,
+    incomplete: warnings.length > 0 || raw.incomplete === true || facts === null,
     warnings,
     matches,
     openFacts: facts ? {

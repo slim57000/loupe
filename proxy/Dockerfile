@@ -26,8 +26,9 @@ VOLUME ["/data"]
 USER node
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/healthz || exit 1
+# Sonde écrite en Node (proxy/healthcheck.js, fetch de Node 22) : aucune dépendance aux outils ni aux options de l'image Alpine.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "proxy/healthcheck.js"]
 
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["node", "proxy/server.js"]

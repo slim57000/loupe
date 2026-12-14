@@ -118,7 +118,7 @@ test('families of keys built in the code are complete', async () => {
   const absent = needs.filter((key) => !(key in en));
   assert.deepEqual(absent, []);
   // the block "if you see something shocking" and the screen of objects that show a person
-  for (const key of ['help.title', 'help.text', 'help.emergency.us', 'help.emergency.eu', 'help.emergency.any', 'help.hotlines',
+  for (const key of ['help.title', 'help.text', 'help.emergency.line', 'help.short', 'help.shortLink', 'help.hotlines',
     'sensitive.title', 'sensitive.text', 'sensitive.text2', 'sensitive.official', 'sensitive.another']) assert.ok(key in en, key);
   for (const key of ['viewer.contrastLevel0', 'viewer.contrastLevel1', 'viewer.contrastLevel2', 'list.linkOnly.default', 'list.sendTip', 'list.linkOnly.ecap', 'list.tip.ecap']) assert.ok(key in en, key);
   for (const status of ['todo', 'doing', 'done', 'skipped']) assert.ok(`status.${status}` in en, `status.${status}`);

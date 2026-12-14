@@ -197,6 +197,49 @@ function createHostPacer({
   return { schedule };
 }
 
+// Budget d'octets par clé (adresse IP) et par fenêtre : les fichiers statiques sont comptés en octets
+// réellement écrits, pas en requêtes (un fichier de 4 Mo ne pèse pas autant qu'une feuille de style).
+// - `check(clé)` : le budget de la fenêtre en cours est-il épuisé ? (sinon, `retryAfterMs` avant la fenêtre suivante)
+// - `spend(clé, octets)` : débite ; retourne false au-delà de `bytesPerWindow + overshootBytes` (plafond dur :
+//   des transferts déjà commencés peuvent finir, mais pas indéfiniment, quel que soit leur nombre).
+// La mémoire est bornée (`maxKeys`) : les fenêtres expirées sont oubliées.
+function createBudget({ bytesPerWindow, windowMs = 60_000, overshootBytes = 8 * 1024 * 1024, maxKeys = 20_000, now = Date.now }) {
+  const windows = new Map();
+
+  function prune(at) {
+    // L'ordre d'insertion est l'ordre des débuts de fenêtre : on s'arrête à la première fenêtre encore valable.
+    for (const [key, item] of windows) {
+      if (item.start + windowMs > at && windows.size <= maxKeys) break;
+      windows.delete(key);
+    }
+  }
+
+  function current(key) {
+    const at = now();
+    let item = windows.get(key);
+    if (!item || item.start + windowMs <= at) {
+      windows.delete(key);
+      item = { start: at, used: 0 };
+      windows.set(key, item);
+      if (windows.size > maxKeys) prune(at);
+    }
+    return item;
+  }
+
+  function check(key) {
+    const item = current(key);
+    return { allowed: item.used < bytesPerWindow, used: item.used, retryAfterMs: Math.max(0, item.start + windowMs - now()) };
+  }
+
+  function spend(key, bytes) {
+    const item = current(key);
+    item.used += bytes;
+    return item.used <= bytesPerWindow + overshootBytes;
+  }
+
+  return { check, spend, size: () => windows.size };
+}
+
 // Cache mémoire à durée de vie et taille bornées, avec fusion des requêtes identiques en cours.
 function createCache({ maxEntries = 1000, now = Date.now } = {}) {
   const entries = new Map();
@@ -237,4 +280,4 @@ function createCache({ maxEntries = 1000, now = Date.now } = {}) {
   return { get, set, remember, size: () => entries.size };
 }
 
-module.exports = { createGate, createKeyedGate, createHostPacer, createCache, sleep };
+module.exports = { createGate, createKeyedGate, createHostPacer, createBudget, createCache, sleep };

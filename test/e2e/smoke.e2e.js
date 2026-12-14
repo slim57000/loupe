@@ -16,7 +16,7 @@
  * (then the snapshot must use the same image port: the default one is 4030).
  *
  * What it checks: home, list, one object from the first question to the message for the agency
- * (refused addresses: person page, short link, saved copy; the same shop in two countries counts
+ * (refused addresses: person page, short link, saved copy, search page, two addresses; the same shop in two countries counts
  * once; two shops make it ready), the mail link following the details, an object that shows a part
  * of a person (no picture, no search), a busy or absent server with a saved list, wrong addresses,
  * and on every screen: no JavaScript error, no CSP violation, text of at least 18 px and buttons of
@@ -213,8 +213,13 @@ async function main() {
       // each screen has its own title (the tab name and the spoken page title)
       const titles = new Set();
       for (const hash of ['#/list', '#/how', '#/work', '#/o/dhs-25-0003', '#/o/dhs-25-0003/found']) {
-        await page.goto(`${BASE}/${hash}`);
-        await page.waitForSelector('main h1, main h2');
+        // a change of "#" is not a new page load: mark the heading on screen, then wait for the NEW screen
+        // (a screen loads its code when it is first needed, which takes a moment)
+        const target = `${BASE}/${hash}`;
+        const moving = page.url() !== target; // the same address again changes nothing on screen
+        if (moving) await page.evaluate(() => document.querySelectorAll('main h1, main h2').forEach((heading) => heading.setAttribute('data-old', '1')));
+        await page.goto(target);
+        await page.waitForSelector(moving ? 'main h1:not([data-old]), main h2:not([data-old])' : 'main h1, main h2');
         titles.add(await page.title());
       }
       assert.equal(titles.size, 5, [...titles].join(' | '));
@@ -246,6 +251,12 @@ async function main() {
       assert.equal(query, 'Flag Tapestry', 'a plausible search from the title, no word of the police sentence');
       assert.doesNotMatch(query, /recogni|behind|hanging/i);
       await checkScreen('object: tools');
+      // the line at the top leads to the help: what to do, the four emergency numbers, the hotlines
+      await page.getByRole('button', { name: 'What to do' }).click();
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'help-box');
+      const help = await page.locator('#help-box').innerText();
+      assert.match(help, /do not save it, do not forward it, do not share it/i);
+      for (const number of ['911', '112', '999', '000']) assert.ok(help.includes(number), number);
       await page.getByRole('button', { name: 'Next: note what I found' }).click();
       await page.waitForURL(/\/found$/);
 
@@ -260,7 +271,11 @@ async function main() {
       for (const [url, expected] of [
         ['https://www.instagram.com/someone/', /personal page/],
         ['https://bit.ly/3abcDEF', /short link/],
-        ['https://web.archive.org/web/2020/https://shop.example/a', /saved or translated copy/]
+        ['https://web.archive.org/web/2020/https://shop.example/a', /saved or translated copy/],
+        // a page of results is not a clue, and two addresses are never merged into one
+        ['https://www.amazon.com/s?k=blue+lunch+box', /page of search results/],
+        ['https://www.ebay.com/itm/1 https://www.ebay.com/itm/2', /only one address/],
+        ['https://i.ebayimg.com/images/g/abc/s-l1600.jpg', /picture file/]
       ]) {
         await add(url);
         assert.match(await text(page), expected, url);
@@ -290,7 +305,8 @@ async function main() {
       await page.waitForURL(/\/ready$/);
       await page.getByRole('heading', { name: 'Not enough yet' }).waitFor();
       assert.match(await text(page), /Not enough yet/);
-      assert.match(await text(page), /same shop in different countries/);
+      assert.match(await text(page), /come from the same website/);
+      assert.doesNotMatch(await text(page), /different countries/);
       assert.match(await text(page), /Different websites: 1/);
       await checkScreen('ready: not enough');
 

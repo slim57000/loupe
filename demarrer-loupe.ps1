@@ -1,3 +1,6 @@
+﻿# Lance Loupe en local avec Docker Desktop (Windows) : crée .env si besoin, démarre Docker Desktop, construit et lance
+# le serveur (docker compose up -d --build), puis ouvre http://localhost:3000. Ce fichier est enregistré en UTF-8 AVEC BOM
+# (nécessaire pour que Windows PowerShell 5.1 lise correctement les accents) : conserve-le ainsi si tu le modifies.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
@@ -13,13 +16,17 @@ if (-not $docker) {
     throw 'Docker CLI est introuvable. Installez Docker Desktop puis relancez ce script.'
 }
 
-$running = $false
-try {
-    docker info *> $null
-    $running = $LASTEXITCODE -eq 0
-} catch {
-    $running = $false
+# Docker répond-il ? (try/catch : sous Windows PowerShell 5.1, l'erreur d'un programme externe peut devenir une exception)
+function Test-DockerReady {
+    try {
+        docker info *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
 }
+
+$running = Test-DockerReady
 
 if (-not $running) {
     if (-not (Test-Path -LiteralPath $dockerDesktop)) {
@@ -29,8 +36,7 @@ if (-not $running) {
     Start-Process -FilePath $dockerDesktop -WindowStyle Hidden
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         Start-Sleep -Seconds 3
-        docker info *> $null
-        if ($LASTEXITCODE -eq 0) {
+        if (Test-DockerReady) {
             $running = $true
             break
         }
@@ -38,7 +44,7 @@ if (-not $running) {
 }
 
 if (-not $running) {
-    throw 'Docker Desktop n’est pas prêt. Vérifiez sa fenêtre puis relancez ce script.'
+    throw "Docker Desktop n'est pas prêt. Vérifiez sa fenêtre puis relancez ce script."
 }
 
 Write-Host 'Construction et démarrage de Loupe…'

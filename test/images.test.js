@@ -93,7 +93,7 @@ test('relais : png, jpeg, gif, webp servis avec les en-têtes de sécurité', as
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(response.headers.get('content-security-policy'), 'sandbox');
-    assert.equal(response.headers.get('cache-control'), 'public, max-age=86400');
+    assert.equal(response.headers.get('cache-control'), 'public, max-age=3600');
     assert.equal(response.headers.get('cross-origin-resource-policy'), 'same-origin');
     assert.match(response.headers.get('etag'), /^W\/"[0-9a-f]{20}"$/);
     assert.equal(response.headers.get('set-cookie'), null);
@@ -217,14 +217,117 @@ test('relais : redirections amont revalidées (hôte étranger refusé, boucle r
   assert.deepEqual(Buffer.from(await ok.arrayBuffer()), PNG_1X1);
 });
 
-test('relais : ETag et 304 sans requête amont', async (t) => {
+test('relais : ETag d\'après l\'amont ; 304 seulement après avoir revérifié les en-têtes amont (corps annulé)', async (t) => {
   const { server, hits } = await setup(t);
   const first = await server.get('/api/objects/europol-c11112025/image');
   const etag = first.headers.get('etag');
+  assert.match(etag, /^W\/"[0-9a-f]{20}"$/);
   await first.arrayBuffer();
   const again = await server.get('/api/objects/europol-c11112025/image', { headers: { 'If-None-Match': etag } });
   assert.equal(again.status, 304);
-  assert.equal(hits.length, 1);
+  assert.equal(again.headers.get('etag'), etag);
+  assert.equal(again.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal((await again.arrayBuffer()).byteLength, 0);
+  assert.equal(hits.length, 2, 'le 304 a été précédé d\'une revérification en amont (jamais sur la seule adresse)');
+  // plusieurs validateurs, comparaison faible
+  const list = await server.get('/api/objects/europol-c11112025/image', { headers: { 'If-None-Match': `"autre", ${etag.replace('W/', '')}` } });
+  assert.equal(list.status, 304);
+  const other = await server.get('/api/objects/europol-c11112025/image', { headers: { 'If-None-Match': 'W/"0000000000000000dead"' } });
+  assert.equal(other.status, 200);
+  await other.arrayBuffer();
+});
+
+test('relais : une image remplacée en amont à la même adresse n\'obtient jamais un 304 périmé', async (t) => {
+  let version = { body: PNG_1X1, modified: 'Mon, 01 Dec 2026 10:00:00 GMT' };
+  const { server } = await setup(t, {
+    extraRoutes: {
+      '/changing.png': (req, res) => {
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': version.body.length, 'Last-Modified': version.modified }).end(version.body);
+      }
+    }
+  });
+  const [id] = addObjects(server, 1, '/changing.png');
+  const first = await server.get(`/api/objects/${id}/image`);
+  const etag = first.headers.get('etag');
+  assert.ok(etag);
+  await first.arrayBuffer();
+  assert.equal((await server.get(`/api/objects/${id}/image`, { headers: { 'If-None-Match': etag } })).status, 304, 'inchangée : 304');
+
+  // même adresse, même longueur, autre date de modification
+  version = { body: PNG_1X1, modified: 'Tue, 02 Dec 2026 10:00:00 GMT' };
+  const touched = await server.get(`/api/objects/${id}/image`, { headers: { 'If-None-Match': etag } });
+  assert.equal(touched.status, 200);
+  assert.notEqual(touched.headers.get('etag'), etag);
+  await touched.arrayBuffer();
+
+  // même adresse, autre longueur, sans aucune date : la longueur suffit
+  version = { body: Buffer.concat([PNG_1X1, Buffer.alloc(16)]), modified: 'Tue, 02 Dec 2026 10:00:00 GMT' };
+  const longer = await server.get(`/api/objects/${id}/image`, { headers: { 'If-None-Match': touched.headers.get('etag') } });
+  assert.equal(longer.status, 200);
+  assert.equal((await longer.arrayBuffer()).byteLength, version.body.length);
+});
+
+test('relais : sans aucun validateur amont (ni ETag, ni date, ni longueur), pas d\'ETag et jamais de 304', async (t) => {
+  const { server } = await setup(t, {
+    extraRoutes: {
+      '/chunked.png': (req, res) => {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.write(PNG_1X1.subarray(0, 20));
+        setTimeout(() => res.end(PNG_1X1.subarray(20)), 20);
+      }
+    }
+  });
+  const [id] = addObjects(server, 1, '/chunked.png');
+  const response = await server.get(`/api/objects/${id}/image`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), PNG_1X1);
+  assert.equal(response.headers.get('etag'), null);
+  const again = await server.get(`/api/objects/${id}/image`, { headers: { 'If-None-Match': '*' } });
+  assert.equal(again.status, 200);
+  await again.arrayBuffer();
+});
+
+test('relais : cadence par hôte amont (au moins 200 ms entre deux départs), file courte', async (t) => {
+  const starts = [];
+  const { server } = await setup(t, {
+    serverOptions: { imageIntervalMs: 200 },
+    extraRoutes: {
+      '/paced.png': (req, res) => {
+        starts.push(Date.now());
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': PNG_1X1.length }).end(PNG_1X1);
+      }
+    }
+  });
+  const ids = addObjects(server, 5, '/paced.png');
+  const agent = new http.Agent({ keepAlive: false, maxSockets: 20 });
+  const answers = await Promise.all(ids.map((id, index) => getAs(server, `203.0.113.${index + 1}`, id, agent)));
+  agent.destroy();
+  assert.deepEqual(answers.map((answer) => answer.status), [200, 200, 200, 200, 200]);
+  assert.equal(starts.length, 5);
+  for (let index = 1; index < starts.length; index += 1) {
+    assert.ok(starts[index] - starts[index - 1] >= 170, `départ ${index} trop proche du précédent : ${starts[index] - starts[index - 1]} ms`);
+  }
+});
+
+test('relais : cadence trop longue à attendre => 503 « busy » avec Retry-After, rien ne part en amont', async (t) => {
+  const starts = [];
+  const { server } = await setup(t, {
+    serverOptions: { imageIntervalMs: 300, images: { paceWaitMs: 100 } },
+    extraRoutes: {
+      '/paced.png': (req, res) => {
+        starts.push(Date.now());
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': PNG_1X1.length }).end(PNG_1X1);
+      }
+    }
+  });
+  const ids = addObjects(server, 3, '/paced.png');
+  const agent = new http.Agent({ keepAlive: false, maxSockets: 20 });
+  const answers = await Promise.all(ids.map((id, index) => getAs(server, `203.0.113.${index + 1}`, id, agent)));
+  agent.destroy();
+  const statuses = answers.map((answer) => answer.status).sort();
+  assert.deepEqual(statuses, [200, 503, 503]);
+  assert.equal(starts.length, 1);
+  assert.equal(answers.find((answer) => answer.status === 503).headers['retry-after'], '3');
 });
 
 test('relais : HEAD répond sans corps', async (t) => {

@@ -34,20 +34,22 @@ test('Europol report: reference, object, where, when, sources with their level',
   assert.match(text, /Less certain pages:/);
   assert.match(text, /\(Same brand or maker only\)/);
   assert.match(text, /\(Looks similar only\)/);
-  assert.match(text, /Words I read in the picture \(may contain mistakes\): MARAZZI Made in Italy/);
-  assert.doesNotMatch(text, /Tipline/);
+  assert.match(text, /Brand or maker read by the volunteer: Marazzi/);
+  assert.match(text, /Words read by the volunteer in the picture \(may contain mistakes\): MARAZZI Made in Italy/);
+  // one voice: the volunteer is "the volunteer", never "I"
+  assert.doesNotMatch(text, /\bI (read|checked|believe|saw)\b/);
+  assert.doesNotMatch(text, /Tipline|E-mail:/);
   // Loupe makes no promise for the volunteer: no "clearly", no "no personal information" sentence
   assert.doesNotMatch(text, /clearly|no personal information|I checked/i);
   assert.match(text, /lead to check, not a certainty/);
 });
 
-test('DHS report: object number, tipline and e-mail from the list', async () => {
+test('DHS report: object number from the list, no tipline or e-mail line (the message goes TO the agency)', async () => {
   const { buildReport } = await lib('report.js');
   const dhsObject = { ...object, id: 'dhs-25-0004', program: 'dhs', reference: '25-0004', pageUrl: 'https://www.dhs.gov/know2protect/identify2protect/25-0004', tip: dhs.tip };
   const text = buildReport({ program: dhs, object: dhsObject, work });
   assert.match(text, /Object number: 25-0004/);
-  assert.match(text, /Tipline: 1-833-591-KNOW/);
-  assert.match(text, /E-mail: tips@example\.gov/);
+  assert.doesNotMatch(text, /Tipline|E-mail|1-833|tips@example/);
   assert.doesNotMatch(text, /mailto:/);
   // the agency is always named in English, even when the list gave a French name
   assert.match(text, /Program: Identify2Protect \(DHS \/ HSI\)/);

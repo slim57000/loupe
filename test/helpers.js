@@ -18,8 +18,31 @@ function fixture(name) {
   return fs.readFileSync(path.join(FIXTURES, name), 'utf8');
 }
 
+// Dossiers temporaires créés pendant l'exécution de CE fichier de test (un processus par fichier) :
+// supprimés à la fin, qu'il y ait eu un échec ou non. Sans cela chaque `npm test` en laissait des dizaines dans /tmp.
+const tempDirs = new Set();
+let cleanupHooked = false;
+
+function cleanupTempDirs() {
+  for (const dir of tempDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // meilleur effort : un dossier de test qui reste n'est pas une erreur de test
+    }
+  }
+  tempDirs.clear();
+}
+
 async function tempDir(prefix = 'loupe-test-') {
-  return fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  // `exit` est synchrone et passe aussi quand le processus s'arrête sur un échec : pas besoin d'un crochet after() par test.
+  if (!cleanupHooked) {
+    cleanupHooked = true;
+    process.once('exit', cleanupTempDirs);
+  }
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.add(dir);
+  return dir;
 }
 
 // PNG 1x1 valide (signature + IHDR + IDAT + IEND).
@@ -63,6 +86,7 @@ async function startTestServer({ env = {}, seed = null, dataDir = null, ...optio
     log: silentLogger,
     dataDir: dataDir === null ? null : dataDir,
     lookupIntervalMs: 0,
+    imageIntervalMs: 0,
     ...options
   });
   const address = await instance.listen(0, '127.0.0.1');
@@ -145,4 +169,4 @@ function jsonResponse(data, init = {}) {
   });
 }
 
-module.exports = { fixture, tempDir, PNG_1X1, startImageHost, startTestServer, rawRequest, jsonResponse, writeSeed, FIXTURES };
+module.exports = { fixture, tempDir, cleanupTempDirs, PNG_1X1, startImageHost, startTestServer, rawRequest, jsonResponse, writeSeed, FIXTURES };

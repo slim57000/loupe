@@ -100,7 +100,7 @@ export function buildReport({ program, object, work }) {
     out.push(`Note: this object is no longer listed on the official page${day ? ` (it disappeared on ${day})` : ''}. It may already be solved.`);
   }
   out.push(line('What it looks like', KIND_TEXT[w.kind] || ''));
-  out.push(line('Brand or maker I read', w.brand));
+  out.push(line('Brand or maker read by the volunteer', w.brand));
   out.push(line('Where it was sold or seen', where));
   out.push(line('When', details.when));
 
@@ -116,14 +116,10 @@ export function buildReport({ program, object, work }) {
 
   const words = String(w.words ?? '').replace(/\s+/g, ' ').trim();
   if (words) {
-    out.push('', `Words I read in the picture (may contain mistakes): ${words.slice(0, 300)}`);
+    out.push('', `Words read by the volunteer in the picture (may contain mistakes): ${words.slice(0, 300)}`);
   }
 
-  if (isDhs) {
-    const tip = object?.tip || program?.tip || {};
-    const contact = [line('Tipline', tip.phone), line('E-mail', cleanEmail(tip.email))].filter(Boolean);
-    if (contact.length) out.push('', ...contact);
-  }
+  // No "Tipline" or "E-mail" line: the message goes TO the agency, which knows its own contact details.
 
   return out.filter((entry) => entry !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }

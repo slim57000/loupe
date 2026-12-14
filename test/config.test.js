@@ -115,12 +115,17 @@ test('le serveur n\'a ni route POST, ni analyseur de corps, ni CDN', () => {
   }
 });
 
-test('.env.example : seulement PORT, RATE_LIMIT, TRUST_PROXY, DATA_DIR, CADDY_DOMAIN', () => {
-  const names = read('.env.example').split('\n')
+test('.env.example : seulement PORT, RATE_LIMIT, DATA_DIR, CADDY_DOMAIN actifs ; TRUST_PROXY en commentaire (loopback par défaut)', () => {
+  const text = read('.env.example');
+  const names = text.split('\n')
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'))
     .map((line) => line.split('=')[0]);
-  assert.deepEqual(names.sort(), ['CADDY_DOMAIN', 'DATA_DIR', 'PORT', 'RATE_LIMIT', 'TRUST_PROXY']);
+  assert.deepEqual(names.sort(), ['CADDY_DOMAIN', 'DATA_DIR', 'PORT', 'RATE_LIMIT']);
+  // copier ce fichier pour `npm start` ne doit pas faire confiance à tout un réseau privé : exemple seulement commenté
+  assert.match(text, /^# TRUST_PROXY=loopback, linklocal, uniquelocal$/m);
+  assert.doesNotMatch(text, /^TRUST_PROXY=/m);
+  assert.equal(loadConfig({ NODE_ENV: 'production' }).trustProxy, 'loopback', 'sans variable : loopback');
 });
 
 test('package.json : OCR local, pas de dotenv, scripts qui couvrent proxy/ et public/js/', () => {
@@ -145,7 +150,11 @@ test('Docker : utilisateur non-root, volume de données, limites, santé, dépen
   assert.match(dockerfile, /^FROM node:22/m);
   assert.match(dockerfile, /npm ci --omit=dev/);
   assert.match(dockerfile, /^USER node$/m);
-  assert.match(dockerfile, /^HEALTHCHECK[\s\S]*\/healthz/m);
+  // sonde en Node (fetch), pas de wget busybox : même résultat sur toute image
+  assert.match(dockerfile, /^HEALTHCHECK[\s\S]*CMD \["node", "proxy\/healthcheck\.js"\]/m);
+  assert.doesNotMatch(dockerfile, /wget|curl/);
+  assert.match(read('proxy/healthcheck.js'), /\/healthz/);
+  assert.match(dockerfile, /^COPY proxy \.\/proxy$/m, 'la sonde est dans proxy/, copiée avec le serveur');
   assert.match(dockerfile, /DATA_DIR=\/data/);
   assert.match(dockerfile, /chown node:node \/data/);
   assert.match(dockerfile, /COPY .*node_modules/);
@@ -154,7 +163,8 @@ test('Docker : utilisateur non-root, volume de données, limites, santé, dépen
   const compose = read('docker-compose.yml');
   assert.match(compose, /mem_limit:/);
   assert.match(compose, /pids_limit:/);
-  assert.match(compose, /healthcheck:/);
+  assert.doesNotMatch(compose, /wget/);
+  assert.doesNotMatch(compose, /^\s*image:\s*\S*loupe/m, 'build seul : aucune image de registre pour Loupe');
   assert.match(compose, /loupe_data:\/data/);
   assert.match(compose, /DATA_DIR: \/data/);
   assert.match(compose, /no-new-privileges/);
@@ -162,12 +172,23 @@ test('Docker : utilisateur non-root, volume de données, limites, santé, dépen
   assert.match(compose, /^volumes:\s*\n(?:\s+\w+:\s*\n)*\s+loupe_data:/m);
 });
 
-test('CI : npm ci, lint, test, audit de production', () => {
+test('docker-compose : Caddy ne dépend pas d\'une sonde fragile, HTTP/3 cohérent entre Compose et Caddyfile', () => {
+  const compose = read('docker-compose.yml').split('\n').filter((line) => !line.trim().startsWith('#')).join('\n');
+  assert.match(compose, /depends_on:\s*\n\s+loupe:\s*\n\s+condition: service_started/);
+  assert.doesNotMatch(compose, /service_healthy/);
+  const publishesUdp = /^\s*-\s*"?(?:[\d.]+:)?443:443\/udp"?\s*$/m.test(compose);
+  const http3Disabled = /protocols\s+h1\s+h2\s*$/m.test(read('Caddyfile'));
+  assert.equal(http3Disabled, !publishesUdp, 'HTTP/3 désactivé dans Caddy exactement quand 443/udp n\'est pas publié');
+});
+
+test('CI : npm ci, lint, test, audit de production, validation du fichier Compose', () => {
   const ci = read('.github/workflows/ci.yml');
   assert.match(ci, /npm ci/);
   assert.match(ci, /npm run lint/);
   assert.match(ci, /npm test/);
   assert.match(ci, /npm audit --omit=dev --audit-level=high/);
+  assert.match(ci, /docker compose --profile https config/);
+  assert.doesNotMatch(ci, /docker build|docker compose [^\n]*(?:up|build)/, 'la CI ne construit pas l\'image (le README le dit)');
   assert.match(ci, /node-version: ?22/);
   assert.match(ci, /permissions:\s*\n\s+contents: read/);
 });
@@ -175,7 +196,10 @@ test('CI : npm ci, lint, test, audit de production', () => {
 test('.gitignore et .dockerignore : données et secrets hors dépôt et hors image', () => {
   assert.match(read('.gitignore'), /^\/?data\/?$/m);
   assert.match(read('.gitignore'), /^\.env$/m);
+  assert.match(read('.gitignore'), /^\.env\.\*$/m, '.env.local, .env.production...');
+  assert.match(read('.gitignore'), /^!\.env\.example$/m);
   assert.match(read('.dockerignore'), /^\.env$/m);
+  assert.match(read('.dockerignore'), /^\.env\.\*$/m);
   assert.match(read('.dockerignore'), /^data$/m);
 });
 

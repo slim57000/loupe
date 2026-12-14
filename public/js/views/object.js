@@ -6,7 +6,7 @@ import { h, icon, announce, focusElement, append } from '../dom.js';
 import { t, countryName } from '../i18n.js';
 import { loadObjects, ApiError } from '../api.js';
 import { getWork, updateWork, saveNow } from '../store.js';
-import { choiceGroup, externalLink, foreign, helpBlock, nextId, notice, objectName, pageHeading, stepHeading, stepper } from '../components.js';
+import { choiceGroup, externalLink, foreign, helpBlock, nextId, noNameHint, notice, objectName, pageHeading, stepHeading, stepper } from '../components.js';
 import { KINDS } from '../lib/schema.js';
 import { createRetry } from '../lib/retry.js';
 import { LEVELS, evaluate, nextIdeas, domainOfUrl, hostOf, leadKey } from '../lib/evidence.js';
@@ -31,14 +31,22 @@ function readId(raw) {
 }
 
 function pictureFigure(object, className = 'object-picture') {
-  const figure = h('figure', { class: className });
   if (!object.image) return null;
-  const img = h('img', { src: object.image, alt: t('sheet.pictureAlt', { reference: object.reference || '' }), decoding: 'async' });
-  const retry = createRetry({ reload: () => { img.src = object.image; }, isCancelled: () => !img.isConnected });
-  img.addEventListener('error', () => {
-    if (!retry()) figure.replaceChildren(notice('warning', t('sheet.pictureError')));
-  });
-  figure.append(img);
+  const figure = h('figure', { class: className });
+  // the picture is tried again by itself a little later (a busy server); when it still fails, the person
+  // can press "Try again" instead of having to leave the page
+  const load = () => {
+    const img = h('img', { src: object.image, alt: t('sheet.pictureAlt', { reference: object.reference || '' }), decoding: 'async' });
+    const retry = createRetry({ reload: () => { img.src = object.image; }, isCancelled: () => !img.isConnected });
+    img.addEventListener('error', () => {
+      if (retry()) return;
+      figure.replaceChildren(
+        notice('warning', t('sheet.pictureError')),
+        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn btn-secondary', onClick: load }, icon('reset'), t('common.tryAgain'))));
+    });
+    figure.replaceChildren(img);
+  };
+  load();
   return figure;
 }
 
@@ -372,7 +380,7 @@ export function render({ params, navigate, rerender, focusHeading, reason }) {
           h('label', { class: 'field-label', for: countryId }, t(place ? 'found.countryPlace' : 'found.country')),
           country,
           h('label', { class: 'field-label', for: noteId }, t('found.note')),
-          h('p', { class: 'field-hint warn-hint' }, icon('warning', 'icon icon-small'), t('found.noteWarning')),
+          noNameHint(),
           noteInput, noteError,
           h('div', { class: 'actions step-actions' },
             h('button', { type: 'submit', class: 'btn btn-primary btn-xl' }, icon('check'), t('found.add')),

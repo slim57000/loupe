@@ -5,6 +5,7 @@ import { initI18n, t, onLanguageChange } from './i18n.js';
 import { initStore, getLang, onSaveProblem, hasSaveFailed } from './store.js';
 import { notice, toast } from './components.js';
 import { startWellbeing } from './wellbeing.js';
+import { isLoadProblem } from './lib/connection.js';
 
 const app = document.getElementById('app');
 const alerts = document.getElementById('alerts');
@@ -81,7 +82,16 @@ async function route(reason) {
       focusHeading(app);
     }
   } catch (error) {
+    if (token !== routeToken) return;
     console.error(error);
+    if (isLoadProblem(error, navigator.onLine)) {
+      // the connection is lost: nothing is broken, a new try is what is needed
+      app.replaceChildren(notice('warning', h('p', null, t('common.offline')),
+        h('div', { class: 'actions' },
+          h('button', { type: 'button', class: 'btn btn-primary', onClick: () => route(reason) }, t('common.tryAgain')),
+          h('a', { class: 'btn btn-secondary', href: '#/' }, t('common.home')))));
+      return;
+    }
     app.replaceChildren(notice('danger', h('p', null, t('common.crash')), h('a', { class: 'btn btn-primary', href: '#/' }, t('common.home'))));
   }
 }

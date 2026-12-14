@@ -5,12 +5,12 @@ import { t, getLanguage, countryName } from '../i18n.js';
 import { createViewer } from '../tools/viewer.js';
 import { createReader } from '../tools/ocr.js';
 import { lookupBrand, ApiError } from '../api.js';
-import { externalLink, helpBlock, nextId, notice, stepHeading } from '../components.js';
+import { externalLink, helpBlock, helpShortcut, nextId, noNameHint, notice, stepHeading } from '../components.js';
 import { imageSearchLinks, areaSearchLinks, textSearchLinks, mapSearchLinks } from '../lib/engines.js';
 import { shopLinks, defaultShopCountry, SHOP_COUNTRIES } from '../lib/shops.js';
 import { buildQueries } from '../lib/queries.js';
 import { sanitizeWords } from '../lib/ocr-clean.js';
-import { checkText, removePersonalData } from '../lib/safety.js';
+import { checkText, cleanReadText } from '../lib/safety.js';
 import { countryCodeFromName } from '../lib/countries.js';
 
 // Which tools to show, first one open, depending on what the person sees.
@@ -22,6 +22,7 @@ const TOOL_ORDER = {
   writing: ['ocr', 'words', 'brand', 'area', 'whole'],
   unsure: ['whole', 'ocr', 'area', 'words', 'brand']
 };
+const HELP_ID = 'help-box';
 const TOOL_ICON = { whole: 'search', area: 'select', ocr: 'writing', words: 'search', brand: 'package' };
 
 function supportsImageClipboard() {
@@ -233,8 +234,8 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
     textarea.addEventListener('input', () => {
       clearTimeout(typing);
       typing = setTimeout(() => {
-        // no e-mail address and no @name: the words go into a message for the police
-        const checked = checkText(textarea.value, { max: 1000, phone: false, keepLines: true });
+        // no e-mail address, no @name, no link to a profile, no phone number: the words go into a message for the police
+        const checked = checkText(textarea.value, { max: 1000, keepLines: true });
         if (!checked.ok) {
           textError.textContent = t(`found.err.note-${checked.reason}`);
           textError.hidden = false;
@@ -277,14 +278,16 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
         });
         setBusy(false);
         if (found.text) {
-          // a picture may show a phone number or an e-mail address of a shop: they are not kept
-          textarea.value = sanitizeWords(removePersonalData(found.text));
+          // a picture may show a phone number, an e-mail address or an account of a shop: they are not kept,
+          // and the person is told so (nothing is taken out in silence)
+          const cleaned = cleanReadText(found.text);
+          textarea.value = sanitizeWords(cleaned.text);
           textError.hidden = true;
           update({ words: textarea.value, wordsChecked: false });
           showConfirm();
           refreshWords();
-          state.textContent = t('tools.ocr.done');
-          announce(t('tools.ocr.done'));
+          state.textContent = cleaned.total ? `${t('tools.ocr.done')} ${t('tools.ocr.removed')}` : t('tools.ocr.done');
+          announce(state.textContent);
         } else {
           state.textContent = t('tools.ocr.nothing');
           announce(t('tools.ocr.nothing'));
@@ -306,6 +309,7 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
       state,
       h('label', { class: 'field-label', for: textareaId }, t('tools.ocr.label')),
       h('p', { class: 'field-hint' }, t('tools.ocr.check')),
+      noNameHint(),
       textarea,
       textError,
       h('div', { class: 'actions' }, confirmButton)
@@ -332,9 +336,10 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
 
     // only plausible words: the title, the brand typed by the person, and words the person checked
     const queries = () => buildQueries({
-      title: object.title, words: getWork().words, wordsChecked: getWork().wordsChecked, brand: getWork().brand
+      title: object.title, titleGuessed: object.titleGuessed, words: getWork().words, wordsChecked: getWork().wordsChecked, brand: getWork().brand
     });
     const empty = h('p', { class: 'field-hint', role: 'status' }, t('tools.words.empty'));
+    const queryError = h('p', { class: 'field-error', role: 'alert', hidden: true });
 
     function paintIdeas() {
       const list = queries();
@@ -358,7 +363,18 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
     }
 
     function paintLinks() {
-      const q = input.value.trim();
+      // the words go to other websites: no e-mail, no @name, no link to a profile, no phone number. Nothing is
+      // searched (and nothing is kept) while the field holds one; the person is told why.
+      const checked = checkText(input.value, { max: 120 });
+      if (!checked.ok) {
+        queryError.textContent = t(`found.err.note-${checked.reason}`);
+        queryError.hidden = false;
+        empty.hidden = true;
+        for (const list of [webLinks, shopList, mapList]) list.replaceChildren();
+        return;
+      }
+      queryError.hidden = true;
+      const q = checked.text;
       empty.hidden = Boolean(q);
       webLinks.replaceChildren(...textSearchLinks(q).map((link) => linkItem(`words-${link.id}`, link)));
       shopList.replaceChildren(...shopLinks(country.value, q, kind).map((link) => linkItem(`shop-${link.id}`, link)));
@@ -375,7 +391,9 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
     return toolCard('words', t('tools.words.title'), t('tools.words.hint'), [
       h('label', { class: 'field-label', for: inputId }, t('tools.words.label')),
       h('p', { class: 'field-hint' }, t('tools.words.short')),
+      noNameHint(),
       input,
+      queryError,
       empty,
       ideas,
       h('h3', { class: 'subhead' }, t('tools.words.web')),
@@ -442,6 +460,7 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
 
     return toolCard('brand', t('tools.brand.title'), t('tools.brand.hint'), [
       h('label', { class: 'field-label', for: inputId }, t('tools.brand.label')),
+      noNameHint(),
       input,
       h('div', { class: 'actions' }, button),
       result
@@ -483,6 +502,7 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
   cards.get(order[0]).open = true;
 
   const node = h('div', { class: 'tools-step' },
+    helpShortcut(HELP_ID),
     stepHeading(t('tools.title')),
     h('p', { class: 'muted' }, t('tools.intro')),
     viewerHost,
@@ -491,7 +511,7 @@ export function buildToolsStep({ object, program, getWork, update, onNext, onBac
       h('button', { type: 'button', class: 'btn btn-primary btn-xl', onClick: onNext }, t('tools.next'), icon('next')),
       h('button', { type: 'button', class: 'btn btn-secondary', onClick: onBack }, icon('back'), t('common.back'))),
     // below the tools, so that the picture stays on the first screen of a phone
-    helpBlock({ program }));
+    helpBlock({ program, id: HELP_ID }));
 
   return {
     node,

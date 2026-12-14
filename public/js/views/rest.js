@@ -3,14 +3,15 @@
 import { h, icon, downloadBlob } from '../dom.js';
 import { t } from '../i18n.js';
 import { exportText, exportFileName, saveNow } from '../store.js';
-import { pageHeading } from '../components.js';
+import { notice, pageHeading } from '../components.js';
 
 export function render() {
-  saveNow();
+  // "saved" is only said when it is true: with a full device, the person is told to save to a file
+  const saved = saveNow();
   const node = h('section', { class: 'rest' },
     h('p', { class: 'rest-icon' }, icon('coffee', 'icon icon-hero')),
     pageHeading(t('rest.title')),
-    h('p', { class: 'lead' }, t('rest.saved')),
+    saved ? h('p', { class: 'lead' }, t('rest.saved')) : notice('warning', h('p', null, t('rest.notSaved'))),
     h('ul', { class: 'break-ideas' }, ['rest.idea1', 'rest.idea2', 'rest.idea3'].map((key) => h('li', null, t(key)))),
     h('p', { class: 'muted' }, t('rest.thanks')),
     h('div', { class: 'actions step-actions' },

@@ -120,3 +120,51 @@ test('nextIdeas suggests useful next steps and never more than three', async () 
   assert.ok(place.includes('map') || place.length === 3);
   assert.deepEqual(nextIdeas(null).length <= 3, true);
 });
+
+test('the same website under another name or on its picture host counts once (aliases)', async () => {
+  const { evaluate, siteName } = await lib('evidence.js');
+  const same = [
+    ['www.amazon.com', 'amzn.com'], ['www.amazon.com', 'm.media-amazon.com'], ['www.amazon.com', 'images-na.ssl-images-amazon.com'], ['www.amazon.com', 'aax-us-east.amazon-adsystem.com'],
+    ['www.ebay.com', 'i.ebayimg.com'], ['www.ebay.de', 'www.ebay-kleinanzeigen.de'], ['www.ebay.de', 'www.kleinanzeigen.de'], ['www.etsy.com', 'i.etsystatic.com'],
+    ['www.aliexpress.com', 'ae01.alicdn.com'], ['www.walmart.com', 'i5.walmartimages.com'], ['fr.shein.com', 'img.ltwebstatic.com'], ['www.temu.com', 'img.kwcdn.com'],
+    ['www.pinterest.com', 'i.pinimg.com'], ['www.facebook.com', 'www.fb.com'], ['www.youtube.com', 'youtu.be'], ['www.youtube.com', 'i.ytimg.com'],
+    ['www.mercadolibre.com.mx', 'www.mercadolivre.com.br'], ['twitter.com', 'x.com']
+  ];
+  for (const [a, b] of same) {
+    assert.equal(siteName(a), siteName(b), `${a} and ${b}`);
+    const result = evaluate([{ url: `https://${a}/p/1`, level: 'exact' }, { url: `https://${b}/p/2`, level: 'exact' }]);
+    assert.equal(result.ready, false, `${a} + ${b}`);
+    assert.equal(result.sameShop, true, `${a} + ${b}`);
+  }
+  // other sites are not merged by the table
+  assert.notEqual(siteName('www.amazon.com'), siteName('www.ebay.com'));
+  assert.notEqual(siteName('www.etsy.com'), siteName('www.ebay.com'));
+});
+
+test('two-level public suffixes that were missing are known, so two shops there are two sites', async () => {
+  const { registrableDomain, evaluate } = await lib('evidence.js');
+  for (const suffix of ['com.cy', 'com.pa', 'co.cr', 'com.do', 'com.gt', 'co.ve', 'com.qa', 'com.kw', 'ac.nz', 'gov.au', 'com.sg', 'co.nz', 'com.ar']) {
+    assert.equal(registrableDomain(`www.shop-a.${suffix}`), `shop-a.${suffix}`, suffix);
+    const result = evaluate([{ url: `https://a.${suffix}/p/1`, level: 'exact' }, { url: `https://b.${suffix}/p/2`, level: 'exact' }]);
+    assert.equal(result.ready, true, suffix);
+  }
+});
+
+test('blogspot: the same blog in two countries is one site, two different blogs are two sites', async () => {
+  const { registrableDomain, evaluate, siteName } = await lib('evidence.js');
+  assert.equal(siteName('a.blogspot.co.uk'), siteName('a.blogspot.com'));
+  assert.equal(siteName('a.blogspot.fr'), siteName('www.a.blogspot.com'));
+  assert.notEqual(siteName('a.blogspot.com'), siteName('b.blogspot.com'));
+  assert.equal(registrableDomain('x.a.blogspot.co.uk'), 'a.blogspot.co.uk', 'the blog is the owner, not blogspot.co.uk');
+  assert.equal(evaluate([{ url: 'https://a.blogspot.co.uk/p/1', level: 'exact' }, { url: 'https://a.blogspot.com/p/1', level: 'exact' }]).ready, false);
+  assert.equal(evaluate([{ url: 'https://a.blogspot.com/p/1', level: 'exact' }, { url: 'https://b.blogspot.com/p/1', level: 'exact' }]).ready, true);
+});
+
+test('two shop search pages can no longer make a report ready: they are refused before they become leads', async () => {
+  const { checkLeadUrl } = await lib('safety.js');
+  const { evaluate } = await lib('evidence.js');
+  const checked = ['https://www.amazon.com/s?k=blue+lunch+box', 'https://www.ebay.com/sch/i.html?_nkw=blue+lunch+box'].map((url) => checkLeadUrl(url));
+  assert.deepEqual(checked.map((result) => result.ok), [false, false]);
+  const leads = checked.filter((result) => result.ok).map((result) => ({ url: result.url, level: 'exact' }));
+  assert.equal(evaluate(leads).ready, false);
+});

@@ -1,9 +1,10 @@
 // Small pieces shared by several screens.
 
 import { h, icon } from './dom.js';
-import { t, getLanguage, getLanguages, setLanguage } from './i18n.js';
+import { t, getLanguage, getLanguages, setLanguage, countryName } from './i18n.js';
 import { setLang } from './store.js';
 import { HOTLINES } from './lib/hotlines.js';
+import { emergencyNumbers } from './lib/help.js';
 import { officialTitle } from './lib/objects.js';
 
 let uid = 0;
@@ -114,20 +115,53 @@ export function objectName(object) {
 }
 
 /**
- * "If you see something shocking or a child in danger": what to do, the emergency numbers and the
- * hotlines. Only the home page of each organization is linked, so no address goes stale.
- * compact: only the advice and the numbers.
+ * The numbers to call in immediate danger: the four of them, the one of the region of the browser first.
+ * They do not depend on the program of the object (a person may look at an object of another country).
  */
-export function helpBlock({ program = null, compact = false } = {}) {
-  const id = nextId('help');
-  const emergencyKey = program?.region === 'US' ? 'help.emergency.us' : (program?.region === 'EU' ? 'help.emergency.eu' : 'help.emergency.any');
-  return h('section', { class: 'panel help-box', 'aria-labelledby': id },
-    h('h2', { id, class: 'help-title' }, icon('heart'), h('span', null, t('help.title'))),
+function emergencyList() {
+  const languages = typeof navigator !== 'undefined' && navigator.languages?.length ? navigator.languages : [getLanguage()];
+  return h('ul', { class: 'emergency-list' }, emergencyNumbers(languages).map((group) =>
+    h('li', null, h('strong', { class: 'emergency-number' }, group.number), ' ', group.regions.map((code) => countryName(code)).join(', '))));
+}
+
+/**
+ * "If you see something shocking or a child in danger": what to do (do not save, forward or share it, leave
+ * the page, report it), the emergency numbers and the hotlines. Only the home page of each organization
+ * is linked, so no address goes stale.
+ * compact: only the advice and the numbers. id: so that a link elsewhere on the page can lead here.
+ */
+export function helpBlock({ program = null, compact = false, id = null } = {}) {
+  const titleId = nextId('help');
+  return h('section', { class: 'panel help-box', id: id || null, tabindex: id ? '-1' : null, 'aria-labelledby': titleId },
+    h('h2', { id: titleId, class: 'help-title' }, icon('heart'), h('span', null, t('help.title'))),
     h('p', null, t('help.text')),
-    h('p', { class: 'help-emergency' }, t(emergencyKey)),
+    h('p', { class: 'help-emergency' }, t('help.emergency.line')),
+    emergencyList(),
     compact ? null : [
       program?.pageUrl ? h('p', null, externalLink({ label: t('list.openOfficial'), href: program.pageUrl, className: 'btn btn-secondary' })) : null,
       h('p', { class: 'muted' }, t('help.hotlines')),
       h('ul', { class: 'button-row' }, HOTLINES.map((line) => h('li', null, externalLink({ label: t(`hotline.${line.id}.short`), href: line.url, className: 'btn btn-secondary' }))))
     ]);
+}
+
+/**
+ * A short line and a button at the top of a step, leading to the help block lower on the same page.
+ * (A button and not a "#id" link: the address bar of the app is the router.)
+ */
+export function helpShortcut(targetId) {
+  const go = () => {
+    const target = document.getElementById(targetId);
+    if (!target) return;
+    const calm = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+    target.focus({ preventScroll: true });
+  };
+  return h('div', { class: 'help-short' },
+    h('p', null, t('help.short')),
+    h('button', { type: 'button', class: 'btn btn-secondary', onClick: go }, icon('heart'), t('help.shortLink')));
+}
+
+/** The reminder under every free field: no name of a person, no contact details. */
+export function noNameHint() {
+  return h('p', { class: 'field-hint warn-hint' }, icon('warning', 'icon icon-small'), t('found.noteWarning'));
 }

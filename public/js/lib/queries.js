@@ -71,15 +71,19 @@ function clip(text, maxWords = 7) {
 /**
  * Build up to four short searches: { id, text }.
  * id is one of: brand, words, phrase, title.
- * - title: the cleaned title of the object (never the description)
+ * - title: the cleaned title of the object (never the description); a guessed title of one word is not used
  * - brand: what the person typed as a brand, with the title
  * - words, phrase: words read in the picture, only when the person has checked them
  *   (wordsChecked false means "read by the machine, not checked yet": not used)
  * A description given by an old caller is ignored on purpose.
  */
-export function buildQueries({ title = '', words = '', brand = '', wordsChecked = true } = {}) {
+export function buildQueries({ title = '', titleGuessed = false, words = '', brand = '', wordsChecked = true } = {}) {
   const cleanBrand = String(brand).replace(/\s+/g, ' ').trim().slice(0, 60);
-  const topicWords = keywords(title, 3);
+  // A title the server only guessed from the police's sentence, and that boils down to ONE generic word
+  // ("Blanket", "Box"), would give a search that finds everything: the field stays empty, with help,
+  // until the person types or confirms words.
+  const guessedTooShort = titleGuessed === true && keywords(title, 3).length < 2;
+  const topicWords = guessedTooShort ? [] : keywords(title, 3);
   const readText = wordsChecked === false ? '' : String(words ?? '');
   const read = topReadWords(readText, 4);
 

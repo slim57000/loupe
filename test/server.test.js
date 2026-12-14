@@ -4,7 +4,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { createBudget } = require('../proxy/limits');
 const { startTestServer, startImageHost, tempDir, writeSeed, rawRequest, PNG_1X1 } = require('./helpers');
+
+const SERVER_FILE = path.join(__dirname, '..', 'proxy', 'server.js');
 
 function parseCsp(header) {
   return Object.fromEntries(header.split(';').map((part) => part.trim()).filter(Boolean).map((part) => {
@@ -430,4 +434,149 @@ test('/api/status et /api/objects : `count` ne compte que les objets non retiré
   assert.equal(body.objects.length, 2);
   assert.equal(body.programs[0].count, 1);
   assert.equal((await server.json('/api/status')).programs[0].count, 1);
+});
+
+test('fichiers statiques : budget d\'octets par adresse et par minute (429 + Retry-After), l\'API et /healthz restent servis', async (t) => {
+  const publicDir = await tempDir();
+  await fsp.writeFile(path.join(publicDir, 'index.html'), '<!doctype html><title>Loupe</title>');
+  await fsp.writeFile(path.join(publicDir, 'big.bin'), Buffer.alloc(300 * 1024, 7));
+  // 1 Mio par minute (le vrai plafond : 100 Mio) ; RATE_LIMIT large : seul le budget d'octets joue ici
+  const server = await startTestServer({ publicDir, staticBytesPerMinute: 1024 * 1024, env: { RATE_LIMIT: '1000' } });
+  t.after(() => server.close());
+  const as = (ip) => ({ headers: { 'X-Forwarded-For': ip } });
+  for (let index = 0; index < 4; index += 1) {
+    const response = await server.get('/big.bin', as('203.0.113.1'));
+    assert.equal(response.status, 200, `fichier ${index + 1}`);
+    assert.equal((await response.arrayBuffer()).byteLength, 300 * 1024);
+  }
+  // 4 x 300 Kio = 1,2 Mio > 1 Mio : la cinquième est refusée, même un petit fichier
+  const limited = await server.get('/big.bin', as('203.0.113.1'));
+  assert.equal(limited.status, 429);
+  assert.deepEqual(await limited.json(), { error: 'rate_limited', retryAfter: Number(limited.headers.get('retry-after')) });
+  assert.ok(Number(limited.headers.get('retry-after')) >= 1 && Number(limited.headers.get('retry-after')) <= 60);
+  assert.equal(limited.headers.get('cache-control'), 'no-store');
+  assert.equal((await server.get('/index.html', as('203.0.113.1'))).status, 429);
+  // une autre adresse a son propre budget ; l'API et la sonde de santé ne sont pas touchées
+  const other = await server.get('/big.bin', as('203.0.113.2'));
+  assert.equal(other.status, 200);
+  await other.arrayBuffer();
+  assert.equal((await server.get('/api/status', as('203.0.113.1'))).status, 200);
+  assert.equal((await server.get('/healthz', as('203.0.113.1'))).status, 200);
+});
+
+test('fichiers statiques : plafond dur, un transfert qui dépasse budget + marge est coupé (pas de téléchargement sans fin)', async (t) => {
+  const publicDir = await tempDir();
+  await fsp.writeFile(path.join(publicDir, 'index.html'), '<!doctype html><title>Loupe</title>');
+  await fsp.writeFile(path.join(publicDir, 'huge.bin'), Buffer.alloc(2 * 1024 * 1024, 1));
+  const server = await startTestServer({ publicDir, staticBytesPerMinute: 256 * 1024, staticOvershootBytes: 128 * 1024, env: { RATE_LIMIT: '1000' } });
+  t.after(() => server.close());
+  const response = await server.get('/huge.bin');
+  let received = 0;
+  try {
+    for await (const chunk of response.body) received += chunk.length;
+  } catch {
+    // connexion coupée par le serveur : attendu
+  }
+  assert.ok(received < 2 * 1024 * 1024, `le transfert aurait dû être coupé (reçu ${received} octets)`);
+  assert.equal((await server.get('/huge.bin')).status, 429, 'budget épuisé');
+});
+
+test('budget d\'octets : fenêtre d\'une minute, plafond dur, mémoire bornée', () => {
+  let clock = 1_000_000;
+  const budget = createBudget({ bytesPerWindow: 1000, windowMs: 60_000, overshootBytes: 200, maxKeys: 3, now: () => clock });
+  assert.equal(budget.check('a').allowed, true);
+  assert.equal(budget.spend('a', 900), true);
+  assert.equal(budget.check('a').allowed, true, 'tant que le budget n\'est pas épuisé, on admet');
+  assert.equal(budget.spend('a', 250), true, 'dans la marge');
+  assert.equal(budget.spend('a', 100), false, 'au-delà du plafond dur');
+  const state = budget.check('a');
+  assert.equal(state.allowed, false);
+  assert.equal(state.retryAfterMs, 60_000);
+  clock += 59_000;
+  assert.equal(budget.check('a').retryAfterMs, 1000);
+  assert.equal(budget.check('b').allowed, true, 'chaque clé a son budget');
+  clock += 1000;
+  assert.equal(budget.check('a').allowed, true, 'nouvelle fenêtre');
+  for (const key of ['c', 'd', 'e', 'f', 'g']) budget.spend(key, 1);
+  assert.ok(budget.size() <= 3, 'les plus anciennes fenêtres sont oubliées');
+});
+
+async function startAndReadLog(env, wanted = 'listening') {
+  const cwd = await tempDir();
+  const child = spawn(process.execPath, [SERVER_FILE], {
+    cwd,
+    env: { PATH: process.env.PATH, NODE_ENV: 'test', PORT: '0', ...env },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  const lines = [];
+  let buffer = '';
+  const found = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`pas de « ${wanted} » au journal : ${JSON.stringify(lines)}`)), 8000);
+    child.stdout.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      let index;
+      while ((index = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        try {
+          const entry = JSON.parse(line);
+          lines.push(entry);
+          if (entry.event === wanted) {
+            clearTimeout(timer);
+            resolve(entry);
+          }
+        } catch {
+          // ligne qui n'est pas du JSON : ignorée
+        }
+      }
+    });
+    child.once('error', reject);
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`le serveur s'est arrêté (code ${code}) : ${JSON.stringify(lines)}`));
+    });
+  });
+  const stop = () => new Promise((resolve) => {
+    if (child.exitCode !== null) return resolve();
+    child.once('exit', resolve);
+    return child.kill('SIGTERM');
+  });
+  return { found, stop };
+}
+
+test('journal de démarrage : « persistent » dit la vérité (dossier utilisable, snapshot illisible, aucun dossier)', async (t) => {
+  const good = await tempDir('loupe-data-');
+  const notADirectory = path.join(await tempDir(), 'fichier');
+  await fsp.writeFile(notADirectory, 'je ne suis pas un dossier');
+  const cases = [
+    [{ DATA_DIR: good }, true],
+    [{ DATA_DIR: notADirectory }, false] // snapshot illisible (ENOTDIR) : la liste reste en mémoire, rien n'est écrasé
+  ];
+  for (const [env, expected] of cases) {
+    const run = await startAndReadLog(env);
+    t.after(run.stop);
+    const entry = await run.found;
+    assert.equal(entry.persistent, expected, JSON.stringify(env));
+    await run.stop();
+  }
+  assert.equal(await fsp.readFile(notADirectory, 'utf8'), 'je ne suis pas un dossier', 'rien n\'a été écrasé');
+});
+
+test('sonde du conteneur (proxy/healthcheck.js) : 0 si /healthz répond, 1 sinon (sans wget ni curl)', async (t) => {
+  const server = await startTestServer();
+  t.after(() => server.close());
+  const probe = (port) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'proxy', 'healthcheck.js')], { env: { PATH: process.env.PATH, PORT: String(port) }, stdio: 'ignore' });
+    child.once('exit', (code) => resolve(code));
+  });
+  assert.equal(await probe(server.port), 0);
+  // un port où personne n'écoute : on en réserve un puis on le libère
+  const net = require('node:net');
+  const free = await new Promise((resolve) => {
+    const probeServer = net.createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probeServer.address();
+      probeServer.close(() => resolve(port));
+    });
+  });
+  assert.equal(await probe(free), 1);
 });

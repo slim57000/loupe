@@ -91,3 +91,30 @@ test('a busy server (503), a rate limit (429) and no connection are told apart',
   await withFetch(async () => { throw new TypeError('network'); }, () => assert.rejects(lookupBrand('Zorvex'), (e) => e.code === 'server' || e.code === 'offline'));
   await assert.rejects(lookupBrand('   '), (e) => e.code === 'bad');
 });
+
+test('an empty or odd answer for a brand is "we could not check", never "nothing found"', async () => {
+  const { lookupBrand } = await src('api.js');
+  const full = { matches: [], openFacts: { countriesSold: [], stores: [], manufacturingPlaces: [], productCount: 0 } };
+  for (const body of [{}, null, [], 'ok', 42, { matches: [] }, { openFacts: null }, { matches: 'none', openFacts: null }, { matches: {}, openFacts: full.openFacts }]) {
+    await withFetch(answer(200, body), () => assert.rejects(lookupBrand('Zorvex'), (e) => e.code === 'bad', JSON.stringify(body)));
+  }
+  // not JSON at all
+  await withFetch(async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }), () => assert.rejects(lookupBrand('Zorvex'), (e) => e.code === 'bad'));
+  // the contract answers still work; "openFacts: null" alone means Open Food Facts did not answer: incomplete
+  await withFetch(answer(200, full), async () => assert.equal((await lookupBrand('Zorvex')).incomplete, false));
+  await withFetch(answer(200, { matches: [], openFacts: null }), async () => assert.equal((await lookupBrand('Zorvex')).incomplete, true));
+});
+
+test('the fallback list of body words covers at least every word of the server list', async () => {
+  const { isSensitive } = await src('lib', 'objects.js');
+  const server = require('../proxy/lists.js');
+  const phrases = ['tattoo', 'tattoos', 'tattooed', 'tattooing', 'tatoo', 'tatoos', 'scar', 'scars', 'scarred', 'birthmark', 'birth mark', 'birth-marks',
+    'skin', 'body', 'bodies', 'face', 'faces', 'facial', 'mole', 'moles', 'piercing', 'piercings', 'pierced', 'freckle', 'freckles', 'wound', 'wounds',
+    'bruise', 'bruises', 'bruised', 'nude', 'naked', 'nudity', 'genital', 'genitals'];
+  for (const word of phrases) {
+    const title = `Blanket with a ${word} on it`;
+    if (server.isSensitive(title, '')) assert.equal(isSensitive({ title }), true, `the server flags "${word}", the fallback must too`);
+  }
+  // the words really are flagged by the server (the list above is not empty by mistake)
+  assert.ok(phrases.filter((word) => server.isSensitive(`a ${word}`, '')).length >= 30);
+});

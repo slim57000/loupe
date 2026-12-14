@@ -15,7 +15,7 @@ const { rateLimit } = require('express-rate-limit');
 const { loadConfig } = require('./config');
 const { createLogger } = require('./log');
 const { createHostPolicy, fetchBounded } = require('./http');
-const { createGate, createHostPacer } = require('./limits');
+const { createGate, createHostPacer, createBudget } = require('./limits');
 const { PROGRAMS } = require('./programs');
 const { ListStore } = require('./lists');
 const { createImageRouter } = require('./images');
@@ -24,6 +24,11 @@ const { createLookup, createLookupRouter } = require('./lookup');
 const ROOT = path.join(__dirname, '..');
 const API_PATH = /^\/api(?:\/|$)/;
 const NO_PAGE_PATH = /^\/(?:api|vendor)(?:\/|$)/;
+
+// Fichiers de l'interface : au plus 100 Mo par minute et par adresse (une première visite pèse une dizaine de Mo,
+// le navigateur garde ensuite le moteur de lecture du texte 24 h). Le plafond de requêtes ne suffisait pas :
+// 3000 requêtes d'un fichier de 4 Mo font 12 Go par minute.
+const STATIC_BYTES_PER_MINUTE = 100 * 1024 * 1024;
 
 const CSP_DIRECTIVES = {
   'default-src': ["'self'"],
@@ -139,6 +144,35 @@ function createServer(options = {}) {
   const isStaticRequest = (req) => (req.method === 'GET' || req.method === 'HEAD') && !API_PATH.test(req.path);
   app.use(makeLimiter(config.rateLimit * 10, { skip: isStaticRequest }));
   app.use(makeLimiter(config.rateLimit * 50, { skip: (req) => !isStaticRequest(req) }));
+  // ... et un budget d'octets : au-delà, 429 ; un transfert déjà commencé qui dépasse le plafond dur est coupé.
+  const staticBudget = createBudget({ bytesPerWindow: options.staticBytesPerMinute ?? STATIC_BYTES_PER_MINUTE, overshootBytes: options.staticOvershootBytes });
+  app.use((req, res, next) => {
+    if (!isStaticRequest(req)) return next();
+    const key = req.ip || 'unknown';
+    const state = staticBudget.check(key);
+    if (!state.allowed) {
+      const retryAfter = Math.max(1, Math.ceil(state.retryAfterMs / 1000));
+      return res.status(429).set({ 'Retry-After': String(retryAfter), 'Cache-Control': 'no-store' }).json({ error: 'rate_limited', retryAfter });
+    }
+    const write = res.write;
+    const end = res.end;
+    const cost = (chunk, encoding) => (chunk && typeof chunk !== 'function' ? Buffer.byteLength(chunk, typeof encoding === 'string' ? encoding : undefined) : 0);
+    res.write = function limitedWrite(chunk, encoding, callback) {
+      if (!staticBudget.spend(key, cost(chunk, encoding))) {
+        this.destroy();
+        return false;
+      }
+      return write.call(this, chunk, encoding, callback);
+    };
+    res.end = function limitedEnd(chunk, encoding, callback) {
+      if (!staticBudget.spend(key, cost(chunk, encoding))) {
+        this.destroy();
+        return this;
+      }
+      return end.call(this, chunk, encoding, callback);
+    };
+    return next();
+  });
   app.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD') return next();
     return res.status(405).set({ Allow: 'GET, HEAD', 'Cache-Control': 'no-store' }).json({ error: 'method_not_allowed' });
@@ -148,10 +182,14 @@ function createServer(options = {}) {
   // 8 relais en parallèle au total, 16 en attente au plus et jamais plus de 6 s (sinon 503) ; un même
   // visiteur n'en occupe que 3 à la fois (voir images.js).
   const imageGate = createGate({ max: 8, maxQueue: 16, maxWaitMs: 6000, ...options.imageGate });
+  // Cadence vers l'hôte officiel : deux départs d'image vers le même hôte sont espacés d'au moins 200 ms
+  // (5 par seconde au plus, quel que soit le nombre de visiteurs). File courte : au-delà de 5 s d'attente, 503.
+  const imagePacer = createHostPacer({ minIntervalMs: options.imageIntervalMs ?? 200, maxQueuePerHost: 12 });
   app.use(createImageRouter({
     store,
     policy: imagePolicy,
     gate: imageGate,
+    pacer: imagePacer,
     limiter: makeLimiter(config.rateLimit * 4),
     log,
     fetchImpl,
@@ -287,7 +325,10 @@ async function main() {
   const log = createLogger();
   const instance = createServer({ config, log });
   const address = await instance.listen();
-  log.info('listening', { port: address.port, persistent: instance.store.persistEnabled });
+  const { store } = instance;
+  // « persistent » dit la vérité : false si le dossier n'est pas configuré ou si le snapshot existant est illisible
+  // (le serveur ne l'écrasera pas : la liste reste en mémoire).
+  log.info('listening', { port: address.port, persistent: Boolean(store.persistEnabled && !store.persistBlocked && store.persistent) });
 
   let stopping = false;
   const stop = (signal) => {

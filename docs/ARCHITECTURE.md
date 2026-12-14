@@ -10,7 +10,7 @@
 
 ## Serveur (proxy/, Express, Node ≥ 22)
 
-Rôle : servir `public/`, publier la liste officielle des objets (métadonnées), relayer les images officielles, deux petites recherches gratuites (marque, code-barres). Rien d'autre.
+Rôle : servir `public/`, publier la liste officielle des objets (métadonnées), relayer les images officielles, une recherche de marque gratuite (utilisée par l'interface) et une recherche de code-barres gratuite (route disponible et testée, **non appelée par l'interface actuelle**). Rien d'autre.
 
 ### Programmes (identifiants stables)
 
@@ -73,7 +73,7 @@ Réponse JSON (`Cache-Control: public, max-age=300`, `ETag`), schéma exact :
 
 ### `GET /api/objects/:id/image`
 
-Relais en flux (aucune écriture disque) de l'image officielle de l'objet `:id`. L'adresse source vient **uniquement** du snapshot (jamais d'un paramètre utilisateur : pas de SSRF), hôtes autorisés `europol.europa.eu`, `dhs.gov` (+ sous-domaines), HTTPS seulement, 10 Mo max, type `image/*` obligatoire, `Cache-Control: public, max-age=86400`.
+Relais en flux (aucune écriture disque) de l'image officielle de l'objet `:id`. L'adresse source vient **uniquement** du snapshot (jamais d'un paramètre utilisateur : pas de SSRF), hôtes autorisés `europol.europa.eu`, `dhs.gov` (+ sous-domaines), HTTPS seulement, 10 Mo max, type `image/*` obligatoire, `Cache-Control: public, max-age=3600`. `ETag` (faible) calculé d'après les validateurs que l'**amont** annonce (son `ETag`, `Last-Modified`, `Content-Length`) avec l'adresse : jamais d'après l'adresse seule. Un `If-None-Match` qui correspond n'obtient `304` qu'après une revérification des en-têtes amont (corps annulé, rien n'est téléchargé) ; sans aucun validateur amont, pas d'`ETag` et jamais de `304`. Deux départs vers le même hôte amont sont espacés d'au moins 200 ms.
 
 ### `GET /api/brand?q=<marque>`
 
@@ -81,11 +81,11 @@ Relais en flux (aucune écriture disque) de l'image officielle de l'objet `:id`.
 
 ### `GET /api/barcode/:code`
 
-Valide la somme de contrôle GTIN (EAN-8/UPC-A/EAN-13), interroge Open Food/Products/Beauty Facts (une seule base par appel selon le résultat), met en cache. Réponse `{ "code": "...", "valid": true, "found": true, "product": { "name": "...", "brands": "...", "countries": [...], "stores": [...], "url": "..." } }`.
+_Route disponible et testée, mais l'interface actuelle (`public/`) ne l'appelle pas : elle ne fait partie d'aucun écran._ Valide la somme de contrôle GTIN (EAN-8/UPC-A/EAN-13), interroge Open Food/Products/Beauty Facts (une seule base par appel selon le résultat), met en cache. Réponse `{ "code": "...", "valid": true, "found": true, "product": { "name": "...", "brands": "...", "countries": [...], "stores": [...], "url": "..." } }`.
 
 ### Santé
 
-`GET /healthz` → `200 {"ok":true}` ; `GET /api/status` → `{ ok, generatedAt, programs:[{id,status,count,lastOk}] }`.
+`GET /healthz` → `200 {"ok":true}` (jamais limité ; c'est la sonde du conteneur, `proxy/healthcheck.js`, écrite en Node) ; `GET /api/status` → `{ ok, generatedAt, programs:[{id,status,count,lastOk}] }`.
 
 ### Rafraîchissement et fiabilité
 
@@ -121,7 +121,7 @@ Utilisation côté interface : `Tesseract.createWorker('eng', 1, { workerPath: '
 - Échelle de preuve d'une piste : `exact` (« le même objet est visible »), `brand` (« même marque ou fabricant seulement »), `similar` (« ressemble, rien de plus »), `unsure`. « Prêt à signaler » ⇔ au moins deux pistes `exact` sur deux sites différents (un même commerçant sur plusieurs pays, p. ex. amazon.com et amazon.co.uk, ou plusieurs sous-domaines d'un même site, compte pour une seule source) ; sinon l'interface propose les prochaines idées. Terminer une fiche par « rien trouvé » est valide.
 - Accessibilité : texte ≥ 18 px, cibles ≥ 48 px, contraste AA, navigation clavier, `prefers-color-scheme` et `prefers-reduced-motion`, libellés explicites, `aria-live`.
 - Bien-être : message d'accueil, rappel de pause après 30 minutes, bouton « Arrêter » toujours visible dans la fiche.
-- Garde-fou : refus d'ajouter une piste qui est un profil personnel de réseau social ; avertissement « n'écrivez aucun nom de personne » sur les champs libres.
+- Garde-fou (`public/js/lib/urlguard.js`, liste jamais exhaustive) : refus d'une piste qui est un profil personnel, une page de résultats de recherche ou de boutique, un fichier image direct ou un CDN d'images, un raccourcisseur/redirecteur, une copie archivée ou un miroir ; plusieurs adresses collées ensemble sont refusées, jamais fusionnées. Même site = même libellé de domaine après alias (fb.com = facebook, youtu.be = youtube, amazon.* = amazon…) ; avertissement « n'écrivez aucun nom de personne » sur les champs libres.
 
 ## Mises à jour phase 2 (corrections après relecture indépendante)
 
@@ -179,10 +179,10 @@ Tout texte d'agence, de programme ou de pays renvoyé par l'API est en **anglais
 | Routes `/api/*` | `RATE_LIMIT` |
 | Images `/api/objects/:id/image` | `RATE_LIMIT` × 4 (en plus du compteur global) |
 | Tout ce qui n'est pas un fichier (API, méthodes refusées) | `RATE_LIMIT` × 10 |
-| Fichiers de l'interface (GET/HEAD hors `/api`) | `RATE_LIMIT` × 50, compteur **séparé** : charger une page revalide une trentaine de fichiers, ils ne doivent pas épuiser le quota de l'API sur une IP partagée |
+| Fichiers de l'interface (GET/HEAD hors `/api`) | `RATE_LIMIT` × 50 requêtes, compteur **séparé** : charger une page revalide une trentaine de fichiers, ils ne doivent pas épuiser le quota de l'API sur une IP partagée. **Plus un budget d'octets : 100 Mio par minute et par adresse** (octets réellement écrits par Node). Budget épuisé : `429` + `Retry-After` jusqu'à la fin de la minute ; un transfert déjà commencé qui dépasse le budget de plus de 8 Mio est coupé. Une première visite pèse une dizaine de Mio (les fichiers du moteur de lecture du texte sont gardés 24 h par le navigateur) |
 | `/healthz` | jamais limité |
 
-Relais d'images : au plus **3 flux simultanés par visiteur** (les suivants attendent jusqu'à 10 s dans une file de 30, puis `429` + `Retry-After: 2`) et 8 flux au total (16 en attente au plus, 6 s d'attente maximale, sinon `503` + `Retry-After: 3`). Délais : en-têtes amont 15 s (sinon `504`), **8 s sans aucun octet** lu ni écrit (un lecteur trop lent est coupé) et 60 s au total. Une requête abandonnée par le visiteur quitte la file et ne part jamais vers l'amont. L'interface charge les images en différé (`loading="lazy"`) et doit prévoir de réessayer après un `429`/`503` d'image (`Retry-After`).
+Relais d'images : au plus **3 flux simultanés par visiteur** (les suivants attendent jusqu'à 10 s dans une file de 30, puis `429` + `Retry-After: 2`) et 8 flux au total (16 en attente au plus, 6 s d'attente maximale, sinon `503` + `Retry-After: 3`). Délais : en-têtes amont 15 s (sinon `504`), **8 s sans aucun octet** lu ni écrit (un lecteur trop lent est coupé) et 60 s au total. Une requête abandonnée par le visiteur quitte la file et ne part jamais vers l'amont. **Cadence amont** : deux départs vers le même hôte officiel sont espacés d'au moins 200 ms (5 par seconde au plus, quel que soit le nombre de visiteurs) ; si la cadence obligeait à attendre plus de 5 s, `503` + `Retry-After: 3`. L'interface charge les images en différé (`loading="lazy"`) et doit prévoir de réessayer après un `429`/`503` d'image (`Retry-After`).
 
 ### 7. Pages et fichiers
 
@@ -197,3 +197,11 @@ Relais d'images : au plus **3 flux simultanés par visiteur** (les suivants atte
 - **Liste vide** (un programme importable sans aucun objet) : nouvelle tentative à 2 min, 4, 8, puis 15 min (± 20 %), tant que la liste est vide.
 - Au démarrage, la garde « pas deux tentatives en moins de 10 min » ne protège que les programmes qui ont déjà des objets. Un programme vide est retenté immédiatement, même si la dernière tentative date de 20 secondes ; un redémarrage ne laisse donc plus jamais un site vide pendant 6 h.
 - HTML piégé : le texte est plafonné (20 000 caractères par champ), le balisage mesuré en temps linéaire avant tout parseur (profondeur 200, 150 000 balises, 500 cartes DHS au plus), les anciennes regex quadratiques sont remplacées. Une page refusée donne `error: "page_not_strictly_valid"` (statut `stale` ou `error`), jamais un gel du serveur. Plafond de taille d'une page : 4 Mo.
+
+### 9. Déploiement (rappel du contrat)
+
+- `docker-compose.yml` : un seul service construit (`build:` sans `image:`, aucune image tirée d'un registre pour Loupe) ; sonde de santé = celle du `Dockerfile` (`node proxy/healthcheck.js`, aucune dépendance à `wget`/`curl`) ; Caddy dépend du serveur par `service_started` (pas de dépendance à une sonde : Caddy répond `502` pendant les premières secondes).
+- `Caddyfile` : `admin off` (donc pas de `caddy reload` : modifier le fichier exige de redémarrer le conteneur Caddy) ; `servers { protocols h1 h2 }` : HTTP/3 désactivé tant que 443/udp n'est pas publié.
+- `TRUST_PROXY` : absent ⇒ `loopback` (hors Docker) ou `loopback, linklocal, uniquelocal` (Compose). `.env`, `.env.*` (sauf `.env.example`) ne sont ni versionnés ni copiés dans l'image.
+- `deploy/installer-vps.sh` et `deploy/secure-vps.sh` sont **relançables** : la seconde exécution reconnaît son propre Caddy sur 80/443, détecte le port SSH réel pour le pare-feu et n'appelle aucun service tiers.
+- Journal de démarrage `listening` : `persistent` vaut `false` si `DATA_DIR` n'est pas utilisable ou si le snapshot existant est illisible (il n'est alors jamais écrasé).
