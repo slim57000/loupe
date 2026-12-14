@@ -97,7 +97,7 @@ else
 fi
 sed -i "s|^CADDY_DOMAIN=.*|CADDY_DOMAIN=$DOMAIN|" "$INSTALL_DIR/.env"
 info "CADDY_DOMAIN=$DOMAIN"
-info "Les clés API restent vides : ajoute-les dans $INSTALL_DIR/.env puis relance le script."
+info "Aucune clé n'est nécessaire : Loupe est gratuit et sans compte. Le fichier .env ne sert qu'à régler le domaine et les limites."
 
 etape "Enregistrement DNS"
 IP_PUBLIQUE=$(curl -fsS --max-time 10 https://api.ipify.org 2>/dev/null || echo "inconnue")

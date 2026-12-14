@@ -1,20 +1,33 @@
-FROM node:22-alpine
+# Loupe 2 : image de production. Construire depuis la racine du dépôt :
+#   docker build -f proxy/Dockerfile -t loupe .
+# Aucune clé, aucun secret dans l'image. Seules les dépendances de PRODUCTION sont embarquées
+# (express, helmet, node-html-parser et l'OCR local tesseract.js : worker, noyau, langue anglaise).
 
+FROM node:22-alpine AS deps
 WORKDIR /app
-
-RUN apk add --no-cache dumb-init
-
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
+FROM node:22-alpine
+ENV NODE_ENV=production \
+    PORT=3000 \
+    DATA_DIR=/data
+WORKDIR /app
+RUN apk add --no-cache dumb-init \
+    && mkdir -p /data \
+    && chown node:node /data
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json ./
 COPY proxy ./proxy
 COPY public ./public
 
+# /data : seul dossier inscriptible, ne contient que le snapshot de métadonnées (jamais d'image).
+VOLUME ["/data"]
 USER node
-
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/healthz || exit 1
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/healthz || exit 1
 
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["node", "proxy/server.js"]

@@ -1,0 +1,179 @@
+'use strict';
+
+// Relais des images officielles : GET /api/objects/:id/image
+//
+// - L'adresse source vient UNIQUEMENT du snapshot (jamais d'un paramètre : pas de SSRF).
+// - Hôtes autorisés : europol.europa.eu, dhs.gov (+ sous-domaines), HTTPS seulement.
+// - Flux direct vers le navigateur, aucune écriture disque, aucune copie en mémoire au-delà d'un bloc.
+// - png / jpeg / webp / gif uniquement (pas de SVG), type vérifié par l'en-tête ET par les premiers octets.
+// - 10 Mo maximum, comptés pendant le flux ; concurrence plafonnée ; abandon si le visiteur part.
+
+const crypto = require('node:crypto');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const express = require('express');
+const { HttpError, openRequest, declaredLength } = require('./http');
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,63}$/;
+const ALLOWED_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+function declaredType(response) {
+  const type = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  return type === 'image/jpg' ? 'image/jpeg' : type;
+}
+
+// Reconnaissance par signature : l'en-tête Content-Type de l'amont ne suffit pas.
+function sniffImageType(bytes) {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 6 && /^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('latin1'))) return 'image/gif';
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function etagFor(object) {
+  return `W/"${crypto.createHash('sha1').update(object.imageUrl).digest('hex').slice(0, 20)}"`;
+}
+
+function fail(res, status, code, headers = {}) {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.status(status).set({ 'Cache-Control': 'no-store', ...headers }).json({ error: code });
+}
+
+function createImageRouter({
+  store,
+  policy,
+  gate,
+  limiter,
+  log,
+  fetchImpl,
+  maxBytes = MAX_IMAGE_BYTES,
+  timeoutMs = 20_000
+}) {
+  const router = express.Router();
+
+  async function relay(req, res, object, url) {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) controller.abort(new HttpError('aborted', 'Visiteur parti.'));
+    };
+    res.on('close', onClose);
+    let handle;
+    try {
+      handle = await openRequest(url.toString(), {
+        policy,
+        timeoutMs,
+        signal: controller.signal,
+        fetchImpl,
+        headers: { Accept: 'image/png,image/jpeg,image/webp,image/gif;q=0.9', 'Accept-Encoding': 'identity' }
+      });
+      const { response } = handle;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return fail(res, 502, 'image_unavailable');
+      }
+      if (!ALLOWED_TYPES.has(declaredType(response))) {
+        await response.body?.cancel().catch(() => {});
+        return fail(res, 502, 'not_an_image');
+      }
+      const length = declaredLength(response);
+      if (length !== null && length > maxBytes) {
+        await response.body?.cancel().catch(() => {});
+        return fail(res, 502, 'image_too_large');
+      }
+      if (!response.body) return fail(res, 502, 'image_unavailable');
+
+      const reader = response.body.getReader();
+      // Premiers octets : on ne répond qu'après avoir vérifié que c'est bien une image autorisée.
+      let first = Buffer.alloc(0);
+      while (first.length < 12) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        first = Buffer.concat([first, Buffer.from(value.buffer, value.byteOffset, value.byteLength)]);
+      }
+      const sniffed = sniffImageType(first);
+      if (!sniffed || !ALLOWED_TYPES.has(sniffed) || first.length > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return fail(res, 502, sniffed ? 'image_too_large' : 'not_an_image');
+      }
+
+      res.status(200).set({
+        'Content-Type': sniffed,
+        'Cache-Control': 'public, max-age=86400',
+        ETag: etagFor(object),
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': 'sandbox',
+        'Content-Disposition': 'inline'
+      });
+      if (length !== null && !response.headers.get('content-encoding')) res.set('Content-Length', String(length));
+      if (req.method === 'HEAD') {
+        await reader.cancel().catch(() => {});
+        return res.end();
+      }
+
+      async function* chunks() {
+        let total = first.length;
+        try {
+          yield first;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            total += value.byteLength;
+            if (total > maxBytes) throw new HttpError('too_large', 'Image trop volumineuse.');
+            yield Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      }
+      await pipeline(Readable.from(chunks(), { objectMode: false }), res);
+    } catch (error) {
+      if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' || error.code === 'aborted') return;
+      if (res.headersSent) {
+        log.warn('image_stream_failed', { id: object.id, reason: error.code || error.message });
+        res.destroy();
+        return;
+      }
+      // Une redirection vers un hôte non autorisé est un défaut de l'amont : 502, pas 403.
+      log.warn('image_relay_failed', { id: object.id, reason: error.code || error.message });
+      if (error.code === 'timeout') fail(res, 504, 'timeout');
+      else fail(res, 502, 'image_unavailable');
+    } finally {
+      res.off('close', onClose);
+      handle?.done();
+    }
+  }
+
+  router.get('/api/objects/:id/image', limiter, async (req, res) => {
+    const { id } = req.params;
+    const object = ID_PATTERN.test(id) ? store.getObject(id) : null;
+    if (!object) return fail(res, 404, 'not_found');
+
+    let url;
+    try {
+      url = policy.check(object.imageUrl);
+    } catch {
+      return fail(res, 403, 'host_not_allowed');
+    }
+    const etag = etagFor(object);
+    if (req.headers['if-none-match'] === etag) {
+      return res.status(304).set({ ETag: etag, 'Cache-Control': 'public, max-age=86400' }).end();
+    }
+    try {
+      await gate.run(() => relay(req, res, object, url));
+    } catch (error) {
+      if (error.code === 'busy') return fail(res, 503, 'busy', { 'Retry-After': '3' });
+      log.error('image_route_crashed', { reason: error.message });
+      return fail(res, 500, 'server_error');
+    }
+    return undefined;
+  });
+
+  return router;
+}
+
+module.exports = { createImageRouter, sniffImageType, MAX_IMAGE_BYTES, ALLOWED_TYPES };

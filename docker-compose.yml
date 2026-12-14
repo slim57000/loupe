@@ -12,9 +12,18 @@ services:
     environment:
       NODE_ENV: production
       TRUST_PROXY: loopback, linklocal, uniquelocal
+      DATA_DIR: /data
+    volumes:
+      # Snapshot des métadonnées uniquement (aucune image). Survit aux mises à jour.
+      - loupe_data:/data
     networks:
       - loupe-network
     stop_grace_period: 20s
+    mem_limit: 512m
+    pids_limit: 200
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -45,6 +54,8 @@ services:
       CADDY_DOMAIN: ${CADDY_DOMAIN}
     networks:
       - loupe-network
+    mem_limit: 256m
+    pids_limit: 200
     depends_on:
       loupe:
         condition: service_healthy
@@ -60,5 +71,6 @@ networks:
   loupe-network:
 
 volumes:
+  loupe_data:
   caddy_data:
   caddy_config:

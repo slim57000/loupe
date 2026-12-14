@@ -3,8 +3,9 @@
 }
 
 {$CADDY_DOMAIN} {
+  # Ce site n'accepte aucun envoi : toutes les routes sont en lecture (GET).
   request_body {
-    max_size 16MB
+    max_size 64KB
   }
 
   reverse_proxy loupe:3000 {

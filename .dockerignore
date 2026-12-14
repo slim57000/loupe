@@ -11,6 +11,9 @@ Caddyfile
 README.md
 CONTRIBUTING.md
 LICENSE
+docs
+deploy
 test
-api
-vercel.json
+data
+coverage
+*.log

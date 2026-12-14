@@ -1,0 +1,135 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+const lib = (name) => import(pathToFileURL(path.join(__dirname, '..', 'public', 'js', 'lib', name)).href);
+
+test('image engines encode the picture address exactly once', async () => {
+  const { imageSearchLinks } = await lib('engines.js');
+  const image = 'https://www.europol.europa.eu/cms/sites/default/files/C 460&x=1?a=b#c/%C3%A9.png';
+  const links = imageSearchLinks(image);
+  assert.deepEqual(links.map((link) => link.id), ['lens', 'bing', 'yandex', 'tineye']);
+  for (const link of links) {
+    const url = new URL(link.url);
+    assert.equal(url.protocol, 'https:');
+    const value = url.searchParams.get('url') ?? url.searchParams.get('imgurl');
+    assert.equal(value, image, link.id); // decoding once gives back the original
+    assert.equal(link.url.includes(' '), false);
+    assert.equal(link.url.split('?').length, 2); // the image's own "?" is escaped
+  }
+  assert.equal(new URL(links[0].url).hostname, 'lens.google.com');
+  assert.equal(new URL(links[1].url).hostname, 'www.bing.com');
+  assert.equal(new URL(links[2].url).hostname, 'yandex.com');
+  assert.equal(new URL(links[3].url).hostname, 'tineye.com');
+});
+
+test('image engines give nothing for a missing or non-https picture address', async () => {
+  const { imageSearchLinks } = await lib('engines.js');
+  assert.deepEqual(imageSearchLinks(''), []);
+  assert.deepEqual(imageSearchLinks(null), []);
+  assert.deepEqual(imageSearchLinks('/api/objects/x/image'), []);
+  assert.deepEqual(imageSearchLinks('http://example.com/a.png'), []);
+  assert.deepEqual(imageSearchLinks('javascript:alert(1)'), []);
+});
+
+test('area search opens each engine home page (the area is pasted by the person)', async () => {
+  const { areaSearchLinks } = await lib('engines.js');
+  const links = areaSearchLinks();
+  assert.equal(links.length, 4);
+  for (const link of links) assert.equal(new URL(link.url).protocol, 'https:');
+});
+
+test('text and map searches encode accents, quotes and ampersands', async () => {
+  const { textSearchLinks, mapSearchLinks } = await lib('engines.js');
+  const query = '"Café & Fils" boîte #12';
+  const text = textSearchLinks(query);
+  assert.equal(text.length, 3);
+  for (const link of text) assert.equal(new URL(link.url).searchParams.get('q'), query);
+  assert.equal(new URL(text[2].url).searchParams.get('tbm'), 'isch');
+  const maps = mapSearchLinks('Hotel Example, Lisbon');
+  assert.equal(new URL(maps[0].url).searchParams.get('query'), 'Hotel Example, Lisbon');
+  assert.equal(new URL(maps[1].url).searchParams.get('query'), 'Hotel Example, Lisbon');
+  assert.deepEqual(textSearchLinks('   '), []);
+  assert.deepEqual(mapSearchLinks(''), []);
+});
+
+test('shops: one search per shop, right country, query encoded', async () => {
+  const { shopLinks, SHOP_COUNTRIES } = await lib('shops.js');
+  const us = shopLinks('US', 'blue lunch box & lid');
+  assert.deepEqual(us.map((s) => s.name), ['Amazon', 'eBay', 'Walmart', 'Etsy', 'AliExpress']);
+  assert.equal(new URL(us[0].url).hostname, 'www.amazon.com');
+  assert.equal(new URL(us[0].url).searchParams.get('k'), 'blue lunch box & lid');
+  assert.equal(new URL(us[1].url).searchParams.get('_nkw'), 'blue lunch box & lid');
+  const pl = shopLinks('pl', 'pudełko');
+  assert.equal(pl[0].name, 'Allegro');
+  assert.equal(new URL(pl[0].url).searchParams.get('string'), 'pudełko');
+  const nl = shopLinks('NL', 'blauwe doos');
+  assert.ok(nl.some((s) => s.name === 'Marktplaats' && s.url === 'https://www.marktplaats.nl/q/blauwe+doos/'));
+  assert.ok(shopLinks('FR', 'boite').some((s) => s.name === 'Leboncoin'));
+  assert.ok(shopLinks('DE', 'box').some((s) => s.name === 'Kleinanzeigen'));
+  assert.ok(shopLinks('MX', 'caja azul').some((s) => s.name === 'Mercado Libre' && s.url.endsWith('/caja-azul')));
+  assert.ok(SHOP_COUNTRIES.includes('XX') && SHOP_COUNTRIES[SHOP_COUNTRIES.length - 1] === 'XX');
+  for (const code of SHOP_COUNTRIES) {
+    for (const shop of shopLinks(code, 'x y', 'clothing')) assert.equal(new URL(shop.url).protocol, 'https:');
+  }
+});
+
+test('shops: unknown country falls back to worldwide, empty query gives nothing, clothing shops only for clothing', async () => {
+  const { shopLinks } = await lib('shops.js');
+  assert.equal(shopLinks('ZZ', 'box').length > 0, true);
+  assert.deepEqual(shopLinks('US', ''), []);
+  assert.equal(shopLinks('DE', 'jacket').some((s) => s.name === 'Zalando'), false);
+  assert.equal(shopLinks('DE', 'jacket', 'clothing').some((s) => s.name === 'Zalando'), true);
+});
+
+test('default shop country comes from the browser languages', async () => {
+  const { defaultShopCountry } = await lib('shops.js');
+  assert.equal(defaultShopCountry(['en-US', 'es']), 'US');
+  assert.equal(defaultShopCountry(['fr-FR']), 'FR');
+  assert.equal(defaultShopCountry(['fr']), 'FR');
+  assert.equal(defaultShopCountry(['pl']), 'PL');
+  assert.equal(defaultShopCountry(['en']), 'US');
+  assert.equal(defaultShopCountry(['ja-JP']), 'XX');
+  assert.equal(defaultShopCountry([]), 'XX');
+  assert.equal(defaultShopCountry(undefined), 'XX');
+});
+
+test('queries: stop words and reference codes are dropped, brand leads', async () => {
+  const { keywords, buildQueries, topReadWords } = await lib('queries.js');
+  assert.deepEqual(keywords('Can you provide more details about these tiles?'), ['tiles']);
+  assert.deepEqual(keywords('C46012025 Apartment Complex'), ['Apartment', 'Complex']);
+  assert.deepEqual(topReadWords('BRIGHTLY a LUNCH box 250 ml BRIGHTLY'), ['BRIGHTLY', 'LUNCH', 'box']);
+  const queries = buildQueries({ title: 'Tiles', description: 'Can you provide more details about these tiles?', brand: 'Marazzi' });
+  assert.equal(queries[0].id, 'brand');
+  assert.equal(queries[0].text, 'Marazzi Tiles');
+  assert.ok(queries.length <= 4);
+  for (const q of queries) assert.ok(q.text.length <= 90);
+  const unique = new Set(queries.map((q) => q.text.toLowerCase()));
+  assert.equal(unique.size, queries.length);
+});
+
+test('queries: words read give a plain search and a quoted phrase', async () => {
+  const { buildQueries } = await lib('queries.js');
+  const queries = buildQueries({ title: 'Packaging', words: 'Sunny Day Snacks\nnet wt 250 g\nMade in Portugal' });
+  const ids = queries.map((q) => q.id);
+  assert.ok(ids.includes('words'));
+  assert.ok(ids.includes('phrase'));
+  const phrase = queries.find((q) => q.id === 'phrase');
+  assert.match(phrase.text, /^".+"$/);
+  assert.deepEqual(buildQueries({}), []);
+  assert.deepEqual(buildQueries(undefined), []);
+});
+
+test('country names from public data are turned into codes, so they can be shown in the reader\'s language', async () => {
+  const { countryCodeFromName } = await lib('countries.js');
+  assert.equal(countryCodeFromName('Germany'), 'DE');
+  assert.equal(countryCodeFromName('en:united-states'), 'US');
+  assert.equal(countryCodeFromName('france'), 'FR');
+  assert.equal(countryCodeFromName('United Kingdom'), 'GB');
+  assert.equal(countryCodeFromName('Czech Republic'), 'CZ');
+  assert.equal(countryCodeFromName('Côte d’Ivoire'), 'CI');
+  assert.equal(countryCodeFromName('Atlantis'), '');
+  assert.equal(countryCodeFromName(''), '');
+  assert.equal(countryCodeFromName(null), '');
+});
