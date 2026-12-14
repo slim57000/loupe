@@ -156,3 +156,42 @@ test('lookupWork finds saved work by id, then by program and reference', async (
   assert.equal(lookupWork(data.work, { id: 'dhs-other', program: 'dhs', reference: '25-0009' }), null);
   assert.equal(lookupWork(null, null), null);
 });
+
+test('sanitize: brand, words and details go through the same personal-data guard as notes', async () => {
+  const { sanitizeWork } = await lib('schema.js');
+  const work = sanitizeWork({
+    brand: 'call 505-555-0134',
+    words: 'ZORVEX SPORT 505 555 0134 shop@example.com @owner EST 1987',
+    details: { when: '2019', where: 'bob@example.com' }
+  }, NOW);
+  assert.equal(work.brand, '');
+  assert.doesNotMatch(work.words, /555|@/);
+  assert.match(work.words, /ZORVEX SPORT/);
+  assert.match(work.words, /EST 1987/);
+  assert.equal(work.details.when, '2019');
+  assert.equal(work.details.where, '');
+  // a barcode in the words stays
+  assert.match(sanitizeWork({ words: 'EAN 4006381333931' }, NOW).words, /4006381333931/);
+});
+
+test('sanitize: words read by the machine stay unchecked until the volunteer confirms them', async () => {
+  const { sanitizeWork, defaultWork } = await lib('schema.js');
+  assert.equal(defaultWork(NOW).wordsChecked, false);
+  assert.equal(sanitizeWork({ words: 'ABC DEF', wordsChecked: false }, NOW).wordsChecked, false);
+  assert.equal(sanitizeWork({ words: 'ABC DEF', wordsChecked: true }, NOW).wordsChecked, true);
+  assert.equal(sanitizeWork({ words: 'ABC DEF' }, NOW).wordsChecked, true, 'older saved work: typed words');
+});
+
+test('sanitize: the same page written two ways is kept once, the shop with tracking is cleaned', async () => {
+  const { sanitizeWork } = await lib('schema.js');
+  const work = sanitizeWork({
+    leads: [
+      { url: 'https://www.amazon.com/dp/B000123?tag=aff-20&ref=sr_1_1', level: 'exact' },
+      { url: 'https://m.amazon.com/dp/B000123/', level: 'exact' },
+      { url: 'https://bit.ly/abc', level: 'exact' },
+      { url: 'https://web.archive.org/web/2020/https://shop.example/a', level: 'exact' }
+    ]
+  }, NOW);
+  assert.equal(work.leads.length, 1);
+  assert.equal(work.leads[0].url, 'https://www.amazon.com/dp/B000123');
+});

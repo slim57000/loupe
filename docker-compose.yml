@@ -7,11 +7,13 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:3000:3000"
-    env_file:
-      - .env
+    # Liste explicite : seules ces variables entrent dans le conteneur (jamais tout le .env, qui peut
+    # contenir d'anciennes clés d'une version précédente). Le port interne reste 3000 (voir « ports »).
     environment:
       NODE_ENV: production
-      TRUST_PROXY: loopback, linklocal, uniquelocal
+      PORT: "3000"
+      RATE_LIMIT: ${RATE_LIMIT:-60}
+      TRUST_PROXY: ${TRUST_PROXY:-loopback, linklocal, uniquelocal}
       DATA_DIR: /data
     volumes:
       # Snapshot des métadonnées uniquement (aucune image). Survit aux mises à jour.

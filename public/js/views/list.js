@@ -4,19 +4,23 @@ import { h, icon, announce, replaceChildrenOf } from '../dom.js';
 import { t, tn, formatDate } from '../i18n.js';
 import { loadObjects, ApiError } from '../api.js';
 import { statusOf } from '../store.js';
-import { externalLink, languagePicker, notice, pageHeading, statusChip } from '../components.js';
+import { externalLink, foreign, helpBlock, languagePicker, notice, objectName, pageHeading, statusChip } from '../components.js';
 import { HOTLINES } from '../lib/hotlines.js';
+import { createRetry } from '../lib/retry.js';
 
 let filter = 'all'; // kept while moving around the site
 
 const ORDER = { todo: 1, doing: 0, skipped: 3, done: 4 };
 
+// Objects that show a person (official page only) go after the ones we can work on, solved ones last.
+const rank = (object) => (object.state === 'removed' ? 2 : (object.sensitive ? 1 : 0));
+
 function sortObjects(objects) {
   return [...objects]
     .map((object, index) => ({ object, index }))
     .sort((a, b) => {
-      const removedA = a.object.state === 'removed' ? 1 : 0;
-      const removedB = b.object.state === 'removed' ? 1 : 0;
+      const removedA = rank(a.object);
+      const removedB = rank(b.object);
       if (removedA !== removedB) return removedA - removedB;
       const statusA = ORDER[statusOf(a.object)] ?? 1;
       const statusB = ORDER[statusOf(b.object)] ?? 1;
@@ -27,12 +31,18 @@ function sortObjects(objects) {
 
 function pictureBox(object) {
   const box = h('div', { class: 'card-image' });
+  if (object.sensitive) {
+    // the picture may show a part of a person: it is not shown here, the official page has it
+    box.append(h('div', { class: 'card-missing' }, icon('info', 'icon icon-large'), h('span', null, t('list.sensitivePicture'))));
+    return box;
+  }
   if (!object.image) {
     box.append(missingPicture());
     return box;
   }
   const img = h('img', { src: object.image, alt: '', loading: 'lazy', decoding: 'async' });
-  img.addEventListener('error', () => box.replaceChildren(missingPicture()), { once: true });
+  const retry = createRetry({ reload: () => { img.src = object.image; }, isCancelled: () => !img.isConnected });
+  img.addEventListener('error', () => { if (!retry()) box.replaceChildren(missingPicture()); });
   box.append(img);
   return box;
 }
@@ -47,15 +57,17 @@ function objectCard(object, program) {
   const badges = [];
   if (object.state === 'new') badges.push(h('span', { class: 'badge badge-new' }, t('list.badgeNew')));
   if (removed) badges.push(h('span', { class: 'badge badge-removed' }, t('list.badgeSolved')));
-  badges.push(statusChip(status));
+  if (object.sensitive) badges.push(h('span', { class: 'badge badge-official' }, t('list.badgeOfficial')));
+  else badges.push(statusChip(status));
   return h('li', { class: 'card-item' },
     h('a', { class: `card${removed ? ' is-removed' : ''}`, href: `#/o/${encodeURIComponent(object.id)}` },
       pictureBox(object),
       h('div', { class: 'card-body' },
-        h('h3', { class: 'card-title' }, object.title || t('list.untitled')),
-        h('p', { class: 'card-meta' }, [program?.name, object.reference].filter(Boolean).join(' · ')),
+        h('h2', { class: 'card-title' }, foreign(objectName(object))),
+        h('p', { class: 'card-meta' }, program ? foreign(program.name) : null, program && object.reference ? ' · ' : null, object.reference || null),
         h('div', { class: 'badges' }, badges),
-        removed ? h('p', { class: 'card-hint' }, t('list.removedHint')) : null
+        removed ? h('p', { class: 'card-hint' }, t('list.removedHint')) : null,
+        object.sensitive && !removed ? h('p', { class: 'card-hint' }, t('list.sensitiveHint')) : null
       )));
 }
 
@@ -68,8 +80,8 @@ function linkOnlySection(programs) {
       const explain = t(`list.linkOnly.${program.id}`) !== `list.linkOnly.${program.id}` ? t(`list.linkOnly.${program.id}`) : t('list.linkOnly.default');
       const tipUrl = program.tip?.url && program.tip.url !== program.pageUrl ? program.tip.url : '';
       return h('li', { class: 'panel' },
-        h('h3', null, program.name),
-        h('p', { class: 'card-meta' }, program.agency),
+        h('h3', null, foreign(program.name)),
+        h('p', { class: 'card-meta' }, foreign(program.agency)),
         h('p', null, explain),
         h('div', { class: 'actions' },
           program.pageUrl ? externalLink({ label: t('list.openOfficial'), href: program.pageUrl, className: 'btn btn-secondary' }) : null,
@@ -80,7 +92,8 @@ function linkOnlySection(programs) {
 
 function hotlinesSection() {
   return h('section', { class: 'block', 'aria-labelledby': 'report-title' },
-    h('h2', { id: 'report-title' }, t('list.reportTitle')),
+    helpBlock({ compact: true }),
+    h('h2', { id: 'report-title', class: 'block-title' }, t('list.reportTitle')),
     h('p', { class: 'muted' }, t('list.reportIntro')),
     h('ul', { class: 'plain-list' }, HOTLINES.map((line) => h('li', { class: 'panel' },
       h('h3', null, t(`hotline.${line.id}.name`)),
@@ -106,13 +119,16 @@ export function render({ navigate, rerender }) {
   }
 
   function pickOne() {
-    const open = visibleObjects().filter((o) => o.state !== 'removed' && statusOf(o) === 'todo');
+    // never a picture of a person, never a solved one; new pictures first
+    const open = visibleObjects().filter((o) => o.state !== 'removed' && !o.sensitive && statusOf(o) === 'todo');
     if (!open.length) {
       message.textContent = t('list.nothingLeft');
       announce(t('list.nothingLeft'));
       return;
     }
-    const choice = open[Math.floor(Math.random() * open.length)];
+    const fresh = open.filter((o) => o.state === 'new');
+    const pool = fresh.length ? fresh : open;
+    const choice = pool[Math.floor(Math.random() * pool.length)];
     navigate(`/o/${encodeURIComponent(choice.id)}`);
   }
 
@@ -122,7 +138,9 @@ export function render({ navigate, rerender }) {
     const linkOnly = programs.filter((p) => p.linkOnly);
     const programById = new Map(programs.map((p) => [p.id, p]));
     const objects = sortObjects(visibleObjects());
-    const total = snapshot.data.objects.filter((o) => importable.some((p) => p.id === o.program)).length;
+    const listed = snapshot.data.objects.filter((o) => importable.some((p) => p.id === o.program));
+    const total = listed.length;
+    const workable = listed.filter((o) => !o.sensitive && o.state !== 'removed').length;
 
     const filterBar = importable.length > 1 && total > 0
       ? h('div', { class: 'filters', role: 'group', 'aria-label': t('list.filterTitle') },
@@ -137,8 +155,10 @@ export function render({ navigate, rerender }) {
     const problems = importable.filter((p) => p.status === 'stale' || (p.status === 'error' && p.count === 0)).map((p) =>
       notice('warning', p.status === 'stale' ? t('list.programStale', { name: p.name }) : t('list.programError', { name: p.name })));
 
+    // the saved list is shown for two different reasons: no connection, or a server that does not answer well
+    const cacheKey = snapshot.reason === 'offline' ? 'list.offline' : 'list.cachedBusy';
     const offline = snapshot.source === 'cache'
-      ? notice('warning', h('p', null, t('list.offline', { date: formatDate(snapshot.savedAt) || '' })),
+      ? notice('warning', h('p', null, t(cacheKey, { date: formatDate(snapshot.savedAt) || '' })),
         h('button', { type: 'button', class: 'btn btn-secondary', onClick: () => start(true) }, t('common.tryAgain')))
       : null;
 
@@ -154,7 +174,7 @@ export function render({ navigate, rerender }) {
     replaceChildrenOf(content,
       offline,
       ...problems,
-      total ? h('p', { class: 'muted count' }, tn('list.count', total)) : null,
+      total ? h('p', { class: 'muted count' }, tn('list.count', workable)) : null,
       filterBar,
       grid,
       linkOnlySection(linkOnly),
@@ -180,6 +200,8 @@ export function render({ navigate, rerender }) {
       showError(error);
     }
   }
+  // the router waits for this before it puts the page back where the person was
+  const ready = start(false);
 
   const goOnline = () => { if (snapshot?.source === 'cache') start(true); };
   window.addEventListener('online', goOnline);
@@ -196,6 +218,5 @@ export function render({ navigate, rerender }) {
       h('p', null, h('a', { class: 'link-big', href: '#/work' }, icon('folder'), t('work.link'))),
       languagePicker(() => rerender('language')))
   );
-  start(false);
-  return { title: t('list.title'), node, dispose: () => window.removeEventListener('online', goOnline) };
+  return { title: t('list.title'), node, ready, dispose: () => window.removeEventListener('online', goOnline) };
 }

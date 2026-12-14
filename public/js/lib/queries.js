@@ -1,14 +1,21 @@
 // Short search phrases built from what we know about an object. Pure functions.
 // We keep them short (a few words) because long searches find nothing.
+//
+// Only plausible words are used: the cleaned title of the object, the brand typed by the person,
+// and the words read in the picture AFTER the person checked them. The long description written by
+// the police is never turned into a search ("Have", "familiar" or "depicted" find nothing useful).
 
 const STOP_WORDS = new Set((
-  'a an the this that these those it its is are was were be been being am do does did done can could would should ' +
+  'a an the this that these those it its is are was were be been being am do does did done doing can could would should ' +
   'will shall may might must you your yours we our us i me my he she they them their there here what which who whom ' +
   'whose when where why how and or but if then than so as of in on at by for with about into from to up down out ' +
   'over under again more most some any all each other such no not nor only own same too very just also please ' +
+  'have has had having get got make makes made take takes give gives let say said ' +
   'help know knows known identify identified identification recognise recognize recognised recognized see seen ' +
   'look looks looking find found provide provided details detail information info image images picture pictures ' +
   'photo photos item items object objects part parts visible shown show shows appear appears anyone someone ' +
+  'familiar able depicted depict depicts depicting share shared sharing before after behind hanging ' +
+  'design designs type kind sort thing things something one two three portion portions different lighting conditions ' +
   'tip tips submit report reference number case investigation investigators police'
 ).split(' '));
 
@@ -64,12 +71,17 @@ function clip(text, maxWords = 7) {
 /**
  * Build up to four short searches: { id, text }.
  * id is one of: brand, words, phrase, title.
+ * - title: the cleaned title of the object (never the description)
+ * - brand: what the person typed as a brand, with the title
+ * - words, phrase: words read in the picture, only when the person has checked them
+ *   (wordsChecked false means "read by the machine, not checked yet": not used)
+ * A description given by an old caller is ignored on purpose.
  */
-export function buildQueries({ title = '', description = '', words = '', brand = '' } = {}) {
+export function buildQueries({ title = '', words = '', brand = '', wordsChecked = true } = {}) {
   const cleanBrand = String(brand).replace(/\s+/g, ' ').trim().slice(0, 60);
-  const titleWords = keywords(title, 3);
-  const topicWords = titleWords.length ? titleWords : keywords(description, 3);
-  const read = topReadWords(words, 4);
+  const topicWords = keywords(title, 3);
+  const readText = wordsChecked === false ? '' : String(words ?? '');
+  const read = topReadWords(readText, 4);
 
   const candidates = [];
   if (cleanBrand) candidates.push({ id: 'brand', text: clip([cleanBrand, ...topicWords.slice(0, 2)].join(' ')) });
@@ -77,7 +89,7 @@ export function buildQueries({ title = '', description = '', words = '', brand =
   if (read.length) candidates.push({ id: 'words', text: clip([...read, ...topicWords.slice(0, 1)].join(' ')) });
 
   // an exact phrase: the longest line with two to four words
-  const phraseLine = String(words)
+  const phraseLine = readText
     .split(/\n+/)
     .map((line) => line.replace(/\s+/g, ' ').trim())
     .filter((line) => {
@@ -87,8 +99,7 @@ export function buildQueries({ title = '', description = '', words = '', brand =
     .sort((a, b) => b.length - a.length)[0];
   if (phraseLine) candidates.push({ id: 'phrase', text: `"${phraseLine.replace(/"/g, '')}"` });
 
-  const fromTexts = keywords(`${title} ${description}`, 5);
-  if (fromTexts.length) candidates.push({ id: 'title', text: clip(fromTexts.join(' ')) });
+  if (topicWords.length) candidates.push({ id: 'title', text: clip(topicWords.join(' ')) });
 
   const seen = new Set();
   const out = [];

@@ -4,8 +4,8 @@
 //   { schema: 1, lang: "en" | null, work: { [objectId]: Work }, savedAt }
 // Only text and choices are kept. No image is ever kept.
 
-import { LEVELS } from './evidence.js';
-import { checkLeadUrl, checkNote } from './safety.js';
+import { LEVELS, leadKey } from './evidence.js';
+import { checkLeadUrl, checkNote, checkText, removePersonalData } from './safety.js';
 
 export const STORAGE_KEY = 'loupe.v2';
 export const LEGACY_STORAGE_KEY = 'loupe.items.v1';
@@ -29,6 +29,7 @@ export function defaultWork(now = new Date().toISOString()) {
     common: false,
     words: '',
     brand: '',
+    wordsChecked: false,
     leads: [],
     checked: {},
     shopCountry: '',
@@ -44,6 +45,11 @@ export function defaultWork(now = new Date().toISOString()) {
 
 const text = (value, max) => String(value ?? '').replace(/\r/g, '').trim().slice(0, max);
 const oneLine = (value, max) => text(value, max).replace(/\s+/g, ' ');
+// A short free text of the person (brand, place, date): kept only when it holds no e-mail, @name or phone number.
+const guarded = (value, max) => {
+  const clean = oneLine(value, max);
+  return checkText(clean, { max }).ok ? clean : '';
+};
 const isoOr = (value, fallback) => (Number.isNaN(Date.parse(value)) ? fallback : new Date(Date.parse(value)).toISOString());
 
 /** Make one lead safe. Returns null when it is not acceptable (bad address, person's page...). */
@@ -71,8 +77,8 @@ export function sanitizeWork(input, now = new Date().toISOString()) {
   const leads = [];
   for (const [index, lead] of (Array.isArray(w.leads) ? w.leads : []).entries()) {
     const clean = sanitizeLead(lead, index, now);
-    if (!clean || seenUrls.has(clean.url)) continue;
-    seenUrls.add(clean.url);
+    if (!clean || seenUrls.has(leadKey(clean.url))) continue;
+    seenUrls.add(leadKey(clean.url));
     leads.push(clean);
     if (leads.length >= MAX_LEADS) break;
   }
@@ -86,17 +92,20 @@ export function sanitizeWork(input, now = new Date().toISOString()) {
     ? { program: oneLine(w.ref.program, 20), reference: oneLine(w.ref.reference, 60) }
     : null;
   const shopCountry = String(w.shopCountry ?? '').toUpperCase();
+  const words = removePersonalData(text(w.words, 1000)).slice(0, 1000);
   return {
     ...base,
     status: STATUSES.includes(w.status) ? w.status : base.status,
     kind: KINDS.includes(w.kind) ? w.kind : null,
     common: w.common === true,
-    words: text(w.words, 1000),
-    brand: oneLine(w.brand, 60),
+    words,
+    // old files have no such field: words that were already there count as checked by the person
+    wordsChecked: w.wordsChecked === undefined ? Boolean(words) : w.wordsChecked === true,
+    brand: guarded(w.brand, 60),
     leads,
     checked,
     shopCountry: /^[A-Z]{2}$/.test(shopCountry) ? shopCountry : '',
-    details: { when: oneLine(w.details?.when, 60), where: oneLine(w.details?.where, 80) },
+    details: { when: guarded(w.details?.when, 60), where: guarded(w.details?.where, 80) },
     nothing: w.nothing === true,
     legacyNote: text(w.legacyNote, 1000),
     step: STEPS.includes(w.step) ? w.step : base.step,
@@ -263,10 +272,10 @@ export function mergeData(current, incoming) {
     }
     const newer = Date.parse(theirs.updatedAt) > Date.parse(mine.updatedAt) ? theirs : mine;
     const older = newer === theirs ? mine : theirs;
-    const urls = new Set(newer.leads.map((lead) => lead.url));
+    const urls = new Set(newer.leads.map((lead) => leadKey(lead.url)));
     const leads = [...newer.leads];
     for (const lead of older.leads) {
-      if (!urls.has(lead.url) && leads.length < MAX_LEADS) leads.push(lead);
+      if (!urls.has(leadKey(lead.url)) && leads.length < MAX_LEADS) leads.push(lead);
     }
     out.work[id] = { ...newer, leads, legacyNote: newer.legacyNote || older.legacyNote };
   }

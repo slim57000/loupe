@@ -90,6 +90,9 @@ fi
 etape "Configuration"
 if [ -f "$INSTALL_DIR/.env" ]; then
   info "Fichier .env conservé."
+  if grep -Eq '^[A-Z0-9_]*(_KEY|_ID|_SECRET|_TOKEN)=' "$INSTALL_DIR/.env"; then
+    alerte "Ce .env contient des anciennes clés. Loupe 2 n'en utilise aucune et ne les transmet plus au conteneur : tu peux les supprimer."
+  fi
 else
   cp "$INSTALL_DIR/.env.example" "$INSTALL_DIR/.env"
   chmod 600 "$INSTALL_DIR/.env"

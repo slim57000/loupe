@@ -62,5 +62,6 @@ export function render({ params, navigate }) {
     ),
     h('p', { class: 'fineprint' }, t('how.madeUp'))
   );
-  return { title: t(`how.s${step}.title`), node };
+  // the page title says where we are, and differs from the title of the list of pictures
+  return { title: `${t('home.how')} · ${t(`how.s${step}.title`)}`, node };
 }

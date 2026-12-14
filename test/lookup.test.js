@@ -3,7 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validateGtin, normalizeBrandQuery, slugify, createLookup } = require('../proxy/lookup');
-const { createHostPacer, createGate } = require('../proxy/limits');
+const { HttpError } = require('../proxy/http');
+const { createHostPacer, createGate, createKeyedGate } = require('../proxy/limits');
 const { startTestServer, jsonResponse } = require('./helpers');
 
 const claim = (id) => ({ rank: 'normal', mainsnak: { datavalue: { value: { id } } } });
@@ -300,4 +301,201 @@ test('routes /api/brand et /api/barcode/:code', async (t) => {
   assert.equal(failed.status, 502);
   assert.deepEqual(await failed.json(), { error: 'upstream_unavailable' });
   assert.equal((await down.get('/api/barcode/4006381333931')).status, 502);
+});
+
+test('requête de marque : caractères invisibles ou de contrôle Unicode refusés (inversion bidi, largeur nulle)', () => {
+  for (const bad of ['ab\u202ecd', 'ab\u200bcd', 'ab\u200dcd', 'ab\u2066cd', 'ab\u00adcd', 'ab\u0085cd', 'ab\u2060cd', 'ab\u{e0041}cd', 'ab\u{10ffff}cd', '\u202eevil']) {
+    assert.equal(normalizeBrandQuery(bad), null, JSON.stringify(bad));
+  }
+  // les vraies marques Unicode restent acceptées
+  for (const ok of ['Café Noir', 'レゴ', 'Ünal', 'Лада', 'ça va', 'H\u00a0&\u00a0M']) assert.ok(normalizeBrandQuery(ok), ok);
+});
+
+test('Cache-Control : réponse incomplète (avertissement, code-barres incomplet) => no-store ; complète => 1 h', async (t) => {
+  const partial = await startTestServer({ fetchImpl: fakeUpstream({ wikidata: 'error' }).fetchImpl, env: { RATE_LIMIT: '1000' } });
+  t.after(() => partial.close());
+  const brand = await partial.get('/api/brand?q=partialone');
+  assert.equal(brand.status, 200);
+  const body = await brand.json();
+  assert.deepEqual(body.warnings, ['wikidata_unavailable']);
+  assert.equal(brand.headers.get('cache-control'), 'no-store');
+
+  const incomplete = await startTestServer({
+    fetchImpl: fakeUpstream({ products: { 'world.openproductsfacts.org': 'error' } }).fetchImpl,
+    env: { RATE_LIMIT: '1000' }
+  });
+  t.after(() => incomplete.close());
+  const code = await incomplete.get('/api/barcode/4006381333931');
+  assert.deepEqual(await code.json(), { code: '4006381333931', valid: true, found: false, product: null, incomplete: true });
+  assert.equal(code.headers.get('cache-control'), 'no-store');
+
+  const complete = await startTestServer({ fetchImpl: fakeUpstream().fetchImpl, env: { RATE_LIMIT: '1000' } });
+  t.after(() => complete.close());
+  const ok = await complete.get('/api/brand?q=Zorvex');
+  assert.equal(ok.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal((await ok.json()).warnings, undefined);
+  const missing = await complete.get('/api/barcode/036000291452');
+  assert.equal(missing.headers.get('cache-control'), 'public, max-age=3600');
+});
+
+test('/api/brand et /api/barcode : pourcentage mal encodé => 400 (jamais 500), sans erreur dans le journal', async (t) => {
+  const lines = [];
+  const { createLogger } = require('../proxy/log');
+  const log = createLogger({ level: 'debug', write: (line) => lines.push(line) });
+  const server = await startTestServer({ fetchImpl: fakeUpstream().fetchImpl, log, env: { RATE_LIMIT: '1000' } });
+  t.after(() => server.close());
+  for (const bad of ['/api/barcode/%', '/api/barcode/%E0%A4%A', '/api/barcode/%zz', '/api/brand?q=%', '/api/objects/%E0%A4%A/image', '/api/objects/%/image']) {
+    const response = await server.get(bad);
+    assert.equal(response.status, 400, bad);
+    assert.equal(response.headers.get('cache-control'), 'no-store', bad);
+    assert.ok(['bad_request', 'invalid_query'].includes((await response.json()).error), bad);
+  }
+  assert.ok(!lines.some((line) => /"level":"error"/.test(line)), lines.join('\n'));
+});
+
+test('délai maximal : une recherche attendue trop longtemps est abandonnée (503 occupé + Retry-After), sans fuite de requêtes', async (t) => {
+  const aborted = [];
+  const fetchImpl = (url, init) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(jsonResponse({ search: [] })), 5000);
+    init.signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      aborted.push(String(url));
+      reject(init.signal.reason);
+    });
+  });
+  const lookup = createLookup({ fetchImpl, minIntervalMs: 0, maxWaitMs: 150 });
+  const started = Date.now();
+  await assert.rejects(() => lookup.brand('Zorvex'), (error) => error.code === 'busy' && error.status === 503);
+  assert.ok(Date.now() - started < 1500, `${Date.now() - started} ms`);
+  assert.ok(aborted.length >= 1, 'les requêtes amont en cours sont interrompues');
+  assert.deepEqual(lookup.cache.size(), 0, 'rien n\'est mis en cache');
+
+  const server = await startTestServer({ fetchImpl, lookupOptions: { maxWaitMs: 150 }, env: { RATE_LIMIT: '1000' } });
+  t.after(() => server.close());
+  const response = await server.get('/api/brand?q=Zorvex');
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('retry-after'), '5');
+  assert.deepEqual(await response.json(), { error: 'busy' });
+  const barcode = await server.get('/api/barcode/4006381333931');
+  assert.equal(barcode.status, 503);
+});
+
+test('file de recherche courte : au-delà, refus immédiat (503), jamais une attente de plusieurs dizaines de secondes', async () => {
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const fetchImpl = async () => {
+    await hold;
+    return jsonResponse({ search: [] });
+  };
+  const lookup = createLookup({ fetchImpl, minIntervalMs: 0, concurrency: 2, maxQueue: 3 });
+  const names = ['aaa', 'bbb', 'ccc', 'ddd', 'eee', 'fff', 'ggg'];
+  const calls = names.map((name) => lookup.brand(name).then(() => 'ok', (error) => error.code));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  release();
+  const results = await Promise.all(calls);
+  assert.equal(results.filter((result) => result === 'busy').length, 2, JSON.stringify(results));
+  assert.equal(results.filter((result) => result === 'ok').length, 5);
+});
+
+test('Open Food Facts : recherche limitée à 8 par minute (quota publié : 10) ; au-delà, réponse dégradée plutôt qu\'une longue attente', async () => {
+  // horloge simulée : chaque attente avance le temps, rien ne dort pour de vrai
+  let clock = 1_000_000;
+  const now = () => clock;
+  const upstream = fakeUpstream();
+  const searches = [];
+  const fetchImpl = async (url, init) => {
+    if (new URL(String(url)).pathname === '/api/v2/search') searches.push(clock);
+    return upstream.fetchImpl(url, init);
+  };
+  const lookup = createLookup({ fetchImpl, now, minIntervalMs: 1000, wait: async (ms) => { clock += ms; } });
+  const results = [];
+  for (let index = 0; index < 30; index += 1) results.push(await lookup.brand(`Zorvex ${index}`));
+  assert.ok(searches.length >= 8 && searches.length < 30, `${searches.length} recherches`);
+  // jamais plus de 8 recherches dans une fenêtre d'une minute, ni deux dans la même seconde
+  for (let index = 0; index + 8 < searches.length; index += 1) {
+    assert.ok(searches[index + 8] - searches[index] >= 60_000, `les recherches n° ${index + 1} à ${index + 9} tiennent en ${searches[index + 8] - searches[index]} ms`);
+  }
+  for (let index = 1; index < searches.length; index += 1) assert.ok(searches[index] - searches[index - 1] >= 1000);
+  // les réponses privées de recherche sont signalées : jamais un « rien trouvé » trompeur
+  const degraded = results.filter((result) => result.warnings);
+  assert.equal(degraded.length, 30 - searches.length);
+  for (const result of degraded) {
+    assert.deepEqual(result.warnings, ['openfoodfacts_unavailable']);
+    assert.equal(result.openFacts, null);
+    assert.ok(result.matches.length > 0, 'Wikidata répond quand même');
+  }
+});
+
+test('Open Food Facts saturé en parallèle : la marque est quand même renvoyée (Wikidata), signalée incomplète et non mise en cache', async () => {
+  const upstream = fakeUpstream();
+  const lookup = createLookup({ fetchImpl: upstream.fetchImpl, minIntervalMs: 0, searchPerMinute: 1, concurrency: 8, maxQueue: 8 });
+  const results = await Promise.all(['alpha one', 'beta two', 'gamma three', 'delta four'].map((name) => lookup.brand(name)));
+  const complete = results.filter((result) => !result.warnings);
+  const degraded = results.filter((result) => result.warnings);
+  assert.equal(complete.length, 1, 'une seule recherche passe dans la minute');
+  assert.equal(degraded.length, 3);
+  for (const result of degraded) {
+    assert.deepEqual(result.warnings, ['openfoodfacts_unavailable']);
+    assert.equal(result.openFacts, null);
+    assert.ok(result.matches.length > 0, 'Wikidata répond quand même');
+  }
+  assert.equal(lookup.cache.size(), 1, 'seule la réponse complète est gardée');
+});
+
+test('cadence : plafond glissant (au plus N démarrages par fenêtre) et tâche abandonnée en file jamais exécutée', async () => {
+  const pacer = createHostPacer({ minIntervalMs: 0, maxPerWindow: 3, windowMs: 200 });
+  const starts = [];
+  await Promise.all(Array.from({ length: 5 }, () => pacer.schedule('h', async () => { starts.push(Date.now()); })));
+  assert.ok(starts[3] - starts[0] >= 190, `4e démarrage après ${starts[3] - starts[0]} ms`);
+  assert.ok(starts[4] - starts[1] >= 190);
+  assert.ok(starts[2] - starts[0] < 100, 'les 3 premiers partent tout de suite');
+
+  const slow = createHostPacer({ minIntervalMs: 80 });
+  const ran = [];
+  const controller = new AbortController();
+  const first = slow.schedule('h', async () => { ran.push('first'); });
+  const second = slow.schedule('h', async () => { ran.push('second'); }, { signal: controller.signal });
+  controller.abort(new HttpError('busy', 'x', { status: 503 }));
+  await first;
+  await assert.rejects(() => second, (error) => error.code === 'busy');
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(ran, ['first'], 'la tâche abandonnée n\'a jamais démarré');
+});
+
+test('portes : file avec délai maximal, tâche abandonnée retirée de la file, porte par clé libérée', async () => {
+  const gate = createGate({ max: 1, maxQueue: 5, maxWaitMs: 60 });
+  let release;
+  const hold = new Promise((resolve) => { release = resolve; });
+  const running = gate.run(() => hold);
+  await assert.rejects(() => gate.run(async () => 'late'), (error) => error.code === 'busy' && error.status === 503);
+  const controller = new AbortController();
+  const waiting = gate.run(async () => 'never', { signal: controller.signal });
+  assert.equal(gate.stats().waiting, 1);
+  controller.abort();
+  await assert.rejects(() => waiting, (error) => error.code === 'aborted');
+  assert.equal(gate.stats().waiting, 0);
+  await assert.rejects(() => gate.run(async () => 'x', { signal: controller.signal }), (error) => error.code === 'aborted');
+  release();
+  await running;
+  assert.deepEqual(gate.stats(), { active: 0, waiting: 0 });
+
+  const keyed = createKeyedGate({ max: 1, maxQueue: 0, busyCode: 'ip_busy' });
+  let free;
+  const holdKey = new Promise((resolve) => { free = resolve; });
+  const a = keyed.run('a', () => holdKey);
+  await assert.rejects(() => keyed.run('a', async () => 'x'), (error) => error.code === 'ip_busy');
+  assert.equal(await keyed.run('b', async () => 'other visitor'), 'other visitor');
+  free();
+  await a;
+  assert.equal(keyed.size(), 0, 'plus aucune porte gardée en mémoire');
+});
+
+test('Wikidata et Open Food Facts : textes demandés en anglais (aucune chaîne localisée dans l\'API)', async () => {
+  const upstream = fakeUpstream();
+  await createLookup({ fetchImpl: upstream.fetchImpl, minIntervalMs: 0 }).brand('Zorvex');
+  const wikidata = upstream.calls.filter((call) => call.url.hostname === 'www.wikidata.org');
+  assert.ok(wikidata.length >= 3);
+  for (const { url } of wikidata) {
+    assert.ok(url.searchParams.get('language') === 'en' || url.searchParams.get('languages') === 'en', url.search);
+  }
 });

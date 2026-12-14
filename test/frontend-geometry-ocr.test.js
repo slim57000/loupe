@@ -98,3 +98,42 @@ test('reader clean-up removes noise and keeps real words', async () => {
   assert.equal(sanitizeWords('  a   b \n\n\n\n c '), 'a b\n\nc');
   assert.equal(sanitizeWords('x'.repeat(3000)).length, 1000);
 });
+
+const tool = (name) => import(pathToFileURL(path.join(__dirname, '..', 'public', 'js', 'tools', name)).href);
+
+test('reader: a language file that never arrives gives "unavailable" after the delay, not a screen that waits for ever', async () => {
+  const { createReader } = await tool('ocr.js');
+  const reader = createReader({ loadTimeoutMs: 40, readTimeoutMs: 1000, loadLibrary: () => new Promise(() => {}) });
+  const started = Date.now();
+  await assert.rejects(reader.read({}), (error) => error.code === 'unavailable');
+  assert.ok(Date.now() - started < 1000);
+  await reader.dispose();
+});
+
+test('reader: a reading that never ends gives "timeout", and stopping frees the screen at once', async () => {
+  const { createReader } = await tool('ocr.js');
+  const fake = { createWorker: async () => ({ recognize: () => new Promise(() => {}), terminate: async () => {} }) };
+  const slow = createReader({ loadTimeoutMs: 1000, readTimeoutMs: 40, loadLibrary: async () => fake });
+  await assert.rejects(slow.read({}), (error) => error.code === 'timeout');
+  await slow.dispose();
+  const stopped = createReader({ loadTimeoutMs: 1000, readTimeoutMs: 5000, loadLibrary: async () => fake });
+  const pending = stopped.read({});
+  setTimeout(() => stopped.cancel?.(), 20);
+  await assert.rejects(pending, (error) => error.code === 'cancelled');
+  await stopped.dispose();
+});
+
+test('the image retry waits, then gives up after the planned tries', async () => {
+  const { createRetry } = await lib('retry.js');
+  const waits = [];
+  let reloads = 0;
+  const onError = createRetry({ reload: () => { reloads += 1; }, delays: [10, 20], wait: (fn, ms) => { waits.push(ms); fn(); } });
+  assert.equal(onError(), true);
+  assert.equal(onError(), true);
+  assert.equal(onError(), false);
+  assert.deepEqual(waits, [10, 20]);
+  assert.equal(reloads, 2);
+  const cancelled = createRetry({ reload: () => { reloads += 1; }, delays: [10], wait: (fn) => fn(), isCancelled: () => true });
+  cancelled();
+  assert.equal(reloads, 2, 'a picture that left the screen is not reloaded');
+});

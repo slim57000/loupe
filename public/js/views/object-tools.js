@@ -5,11 +5,12 @@ import { t, getLanguage, countryName } from '../i18n.js';
 import { createViewer } from '../tools/viewer.js';
 import { createReader } from '../tools/ocr.js';
 import { lookupBrand, ApiError } from '../api.js';
-import { externalLink, nextId, notice, stepHeading } from '../components.js';
+import { externalLink, helpBlock, nextId, notice, stepHeading } from '../components.js';
 import { imageSearchLinks, areaSearchLinks, textSearchLinks, mapSearchLinks } from '../lib/engines.js';
 import { shopLinks, defaultShopCountry, SHOP_COUNTRIES } from '../lib/shops.js';
 import { buildQueries } from '../lib/queries.js';
 import { sanitizeWords } from '../lib/ocr-clean.js';
+import { checkText, removePersonalData } from '../lib/safety.js';
 import { countryCodeFromName } from '../lib/countries.js';
 
 // Which tools to show, first one open, depending on what the person sees.
@@ -31,7 +32,11 @@ function supportsImageClipboard() {
  * ctx: { object, program, getWork, update(patch), onNext, onBack }
  * returns { node, dispose }
  */
-export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
+export function buildToolsStep({ object, program, getWork, update, onNext, onBack }) {
+  // An object that shows a person never gets a search tool (the sheet does not even ask for it).
+  if (object.sensitive) {
+    return { node: h('div', { class: 'tools-step' }, notice('info', h('p', null, t('sensitive.text'))), h('p', null, t('sensitive.text2'))), dispose() {} };
+  }
   const reader = createReader();
   const work0 = getWork();
   const order = TOOL_ORDER[work0.kind] || TOOL_ORDER.unsure;
@@ -48,7 +53,7 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
   if (object.image) {
     viewer = createViewer({
       src: object.image,
-      alt: t('sheet.pictureAlt', { title: object.title || t('list.untitled') }),
+      alt: t('sheet.pictureAlt', { reference: object.reference || '' }),
       t,
       announce,
       onSelect: (rect) => selectionChanged(rect),
@@ -184,10 +189,15 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
       placeholder: t('tools.ocr.placeholder')
     });
     textarea.value = getWork().words;
+    const textError = h('p', { class: 'field-error', role: 'alert', hidden: true });
     const progress = h('progress', { class: 'progress', max: '100', value: '0', hidden: true, 'aria-label': t('tools.ocr.progress') });
     const state = h('p', { class: 'ocr-state', role: 'status', 'aria-live': 'polite' });
     const stopButton = h('button', { type: 'button', class: 'btn btn-secondary', hidden: true, onClick: () => stopReading() }, t('common.stop'));
     const readButton = h('button', { type: 'button', class: 'btn btn-secondary', onClick: () => readNow() }, icon('writing'), t('tools.ocr.read'));
+    // when the reader cannot start: go on without it
+    const skipButton = h('button', { type: 'button', class: 'btn btn-secondary', hidden: true, onClick: () => skipReading() }, t('tools.ocr.skip'));
+    // words read by the machine are used in the search ideas only after the person says they are right
+    const confirmButton = h('button', { type: 'button', class: 'btn btn-secondary', hidden: true, onClick: () => confirmWords() }, icon('check'), t('tools.ocr.confirm'));
     let busy = false;
 
     const updateButtonLabel = () => {
@@ -197,14 +207,47 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
     selectionChanged = (rect) => { previous(rect); updateButtonLabel(); };
     updateButtonLabel();
 
+    function showConfirm() {
+      confirmButton.hidden = !(getWork().words && getWork().wordsChecked === false);
+    }
+    function confirmWords() {
+      update({ wordsChecked: true });
+      confirmButton.hidden = true;
+      refreshWords();
+      state.textContent = t('tools.ocr.confirmed');
+      announce(t('tools.ocr.confirmed'));
+    }
+    function skipReading() {
+      skipButton.hidden = true;
+      state.textContent = '';
+      // the card of the words is next: the person can type what they see
+      const next = cards.get('words');
+      if (next) {
+        for (const other of cards.values()) other.open = false;
+        next.open = true;
+        next.querySelector('input')?.focus();
+      }
+    }
+
     let typing = 0;
     textarea.addEventListener('input', () => {
       clearTimeout(typing);
       typing = setTimeout(() => {
-        update({ words: sanitizeWords(textarea.value) });
+        // no e-mail address and no @name: the words go into a message for the police
+        const checked = checkText(textarea.value, { max: 1000, phone: false, keepLines: true });
+        if (!checked.ok) {
+          textError.textContent = t(`found.err.note-${checked.reason}`);
+          textError.hidden = false;
+          return;
+        }
+        textError.hidden = true;
+        // typed or fixed by the person: these words count as checked
+        update({ words: sanitizeWords(textarea.value), wordsChecked: true });
+        showConfirm();
         refreshWords();
       }, 400);
     });
+    showConfirm();
 
     function setBusy(value) {
       busy = value;
@@ -223,6 +266,7 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
       if (!viewer || busy) return;
       setBusy(true);
       state.textContent = t('tools.ocr.preparing');
+      skipButton.hidden = true;
       progress.removeAttribute('value'); // spinning while the reader loads
       try {
         const blob = await viewer.exportArea({ filters: true, maxSide: 2600, minSide: 1200 });
@@ -233,8 +277,11 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
         });
         setBusy(false);
         if (found.text) {
-          textarea.value = sanitizeWords(found.text);
-          update({ words: textarea.value });
+          // a picture may show a phone number or an e-mail address of a shop: they are not kept
+          textarea.value = sanitizeWords(removePersonalData(found.text));
+          textError.hidden = true;
+          update({ words: textarea.value, wordsChecked: false });
+          showConfirm();
           refreshWords();
           state.textContent = t('tools.ocr.done');
           announce(t('tools.ocr.done'));
@@ -245,19 +292,23 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
       } catch (error) {
         setBusy(false);
         if (error?.code === 'cancelled') return;
-        state.textContent = error?.code === 'unavailable' ? t('tools.ocr.unavailable') : t('tools.ocr.failed');
+        const unavailable = error?.code === 'unavailable' || error?.code === 'timeout';
+        state.textContent = unavailable ? t('tools.ocr.unavailable') : t('tools.ocr.failed');
+        skipButton.hidden = false;
         announce(state.textContent);
       }
     }
 
     return toolCard('ocr', t('tools.ocr.title'), t('tools.ocr.hint'), [
       h('p', null, t('tools.ocr.intro')),
-      h('div', { class: 'actions' }, readButton, stopButton),
+      h('div', { class: 'actions' }, readButton, stopButton, skipButton),
       progress,
       state,
       h('label', { class: 'field-label', for: textareaId }, t('tools.ocr.label')),
       h('p', { class: 'field-hint' }, t('tools.ocr.check')),
-      textarea
+      textarea,
+      textError,
+      h('div', { class: 'actions' }, confirmButton)
     ]);
   }
 
@@ -279,14 +330,16 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
       SHOP_COUNTRIES.map((code) => h('option', { value: code }, countryName(code))));
     country.value = SHOP_COUNTRIES.includes(work.shopCountry) ? work.shopCountry : defaultShopCountry(navigator.languages?.length ? navigator.languages : [getLanguage()]);
 
+    // only plausible words: the title, the brand typed by the person, and words the person checked
     const queries = () => buildQueries({
-      title: object.title, description: object.description, words: getWork().words, brand: getWork().brand
+      title: object.title, words: getWork().words, wordsChecked: getWork().wordsChecked, brand: getWork().brand
     });
+    const empty = h('p', { class: 'field-hint', role: 'status' }, t('tools.words.empty'));
 
     function paintIdeas() {
       const list = queries();
       if (!queryEdited) {
-        queryText = list[0]?.text || object.title || '';
+        queryText = list[0]?.text || '';
         input.value = queryText;
       }
       ideas.replaceChildren(...list.map((entry) => h('button', {
@@ -306,6 +359,7 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
 
     function paintLinks() {
       const q = input.value.trim();
+      empty.hidden = Boolean(q);
       webLinks.replaceChildren(...textSearchLinks(q).map((link) => linkItem(`words-${link.id}`, link)));
       shopList.replaceChildren(...shopLinks(country.value, q, kind).map((link) => linkItem(`shop-${link.id}`, link)));
       mapList.replaceChildren(...mapSearchLinks(q).map((link) => linkItem(`map-${link.id}`, link)));
@@ -322,17 +376,18 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
       h('label', { class: 'field-label', for: inputId }, t('tools.words.label')),
       h('p', { class: 'field-hint' }, t('tools.words.short')),
       input,
+      empty,
       ideas,
-      h('h4', { class: 'subhead' }, t('tools.words.web')),
+      h('h3', { class: 'subhead' }, t('tools.words.web')),
       webLinks,
       showShops ? [
-        h('h4', { class: 'subhead' }, t('tools.words.shops')),
+        h('h3', { class: 'subhead' }, t('tools.words.shops')),
         h('label', { class: 'field-label', for: countryId }, t('tools.words.country')),
         country,
         shopList
       ] : null,
       showMaps ? [
-        h('h4', { class: 'subhead' }, t('tools.words.maps')),
+        h('h3', { class: 'subhead' }, t('tools.words.maps')),
         mapList
       ] : null
     ]);
@@ -347,8 +402,20 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
     const result = h('div', { class: 'brand-result', 'aria-live': 'polite' });
     const button = h('button', { type: 'button', class: 'btn btn-secondary', onClick: () => check() }, t('tools.brand.check'));
 
-    input.addEventListener('change', () => { update({ brand: input.value.trim().slice(0, 60) }); refreshWords(); });
+    input.addEventListener('change', () => { if (saveBrand()) refreshWords(); });
     input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); check(); } });
+
+    // the brand goes into a message for the police: no e-mail, no @name, no phone number
+    function saveBrand() {
+      const checked = checkText(input.value, { max: 60 });
+      if (!checked.ok) {
+        result.replaceChildren(notice('warning', t(`found.err.note-${checked.reason}`)));
+        input.focus();
+        return false;
+      }
+      update({ brand: checked.text });
+      return true;
+    }
 
     async function check() {
       const name = input.value.trim();
@@ -357,7 +424,7 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
         input.focus();
         return;
       }
-      update({ brand: name.slice(0, 60) });
+      if (!saveBrand()) return;
       refreshWords();
       button.disabled = true;
       result.replaceChildren(h('p', { role: 'status' }, t('tools.brand.checking')));
@@ -365,7 +432,8 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
         const data = await lookupBrand(name);
         result.replaceChildren(brandAnswer(data));
       } catch (error) {
-        const key = error instanceof ApiError && error.code === 'limit' ? 'tools.brand.limit' : 'tools.brand.error';
+        const code = error instanceof ApiError ? error.code : '';
+        const key = code === 'limit' ? 'tools.brand.limit' : (code === 'busy' ? 'tools.brand.busy' : 'tools.brand.error');
         result.replaceChildren(notice('warning', t(key)));
       } finally {
         button.disabled = false;
@@ -384,14 +452,20 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
     const origin = [...new Set(data.matches.flatMap((match) => match.originCountries))];
     const sold = data.openFacts?.countriesSold || [];
     const made = data.openFacts?.manufacturingPlaces || [];
-    if (!data.matches.length && !sold.length && !made.length) return notice('info', t('tools.brand.nothing', { name: data.query }));
+    const stores = data.openFacts?.stores || [];
+    const nothing = !data.matches.length && !sold.length && !made.length && !stores.length;
+    // a check that only half worked is NOT "nothing found"
+    if (nothing && data.incomplete) return notice('warning', t('tools.brand.incomplete'));
+    if (nothing) return notice('info', t('tools.brand.nothing', { name: data.query }));
     return h('div', { class: 'panel brand-panel' },
-      h('h4', null, t('tools.brand.about', { name: data.matches[0]?.label || data.query })),
+      h('h3', null, t('tools.brand.about', { name: data.matches[0]?.label || data.query })),
       data.matches[0]?.description ? h('p', { class: 'muted' }, data.matches[0].description) : null,
       h('dl', { class: 'facts' },
         origin.length ? [h('dt', null, t('tools.brand.origin')), h('dd', null, `${origin.map(prettyCountry).join(', ')} ${t('tools.brand.sourceWikidata')}`)] : null,
         sold.length ? [h('dt', null, t('tools.brand.sold')), h('dd', null, `${sold.map(prettyCountry).join(', ')} ${t('tools.brand.sourceFacts')}`)] : null,
-        made.length ? [h('dt', null, t('tools.brand.made')), h('dd', null, `${made.map(prettyCountry).join(', ')} ${t('tools.brand.sourceFacts')}`)] : null),
+        made.length ? [h('dt', null, t('tools.brand.made')), h('dd', null, `${made.map(prettyCountry).join(', ')} ${t('tools.brand.sourceFacts')}`)] : null,
+        stores.length ? [h('dt', null, t('tools.brand.stores')), h('dd', null, `${stores.join(', ')} ${t('tools.brand.sourceFacts')}`)] : null),
+      data.incomplete ? notice('warning', t('tools.brand.incomplete')) : null,
       notice('warning', t('tools.brand.warning'))
     );
   }
@@ -415,7 +489,9 @@ export function buildToolsStep({ object, getWork, update, onNext, onBack }) {
     h('div', { class: 'tool-cards' }, toolNodes),
     h('div', { class: 'actions step-actions' },
       h('button', { type: 'button', class: 'btn btn-primary btn-xl', onClick: onNext }, t('tools.next'), icon('next')),
-      h('button', { type: 'button', class: 'btn btn-secondary', onClick: onBack }, icon('back'), t('common.back'))));
+      h('button', { type: 'button', class: 'btn btn-secondary', onClick: onBack }, icon('back'), t('common.back'))),
+    // below the tools, so that the picture stays on the first screen of a phone
+    helpBlock({ program }));
 
   return {
     node,

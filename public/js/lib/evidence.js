@@ -1,8 +1,9 @@
 // Evidence rules. Pure functions, no DOM: tested with node:test.
 //
-// Contract (docs/ARCHITECTURE.md): a report is ready when there are at least
-// two leads at level "exact" on two DIFFERENT registrable domains.
-// "Nothing found" is a valid way to finish a sheet.
+// A report is ready when there are at least two leads at level "exact" on two DIFFERENT sites.
+// A "site" is a shop or a website, whatever its country: amazon.com and amazon.co.uk are ONE site,
+// so are www.example.com and shop.example.com (this is stricter than "two registrable domains",
+// which stays true as well). "Nothing found" is a valid way to finish a sheet.
 
 export const LEVELS = ['exact', 'brand', 'similar', 'unsure'];
 
@@ -79,15 +80,32 @@ export function domainOfUrl(url) {
 }
 
 /**
- * "Shop name" of a host: amazon.de and amazon.fr both give "amazon".
- * Used only to warn when two sources look like the same shop; the readiness
- * rule itself follows the contract (different registrable domains).
+ * "Site" of a host: the name of the shop or website without its country ending or its sub-domains.
+ * amazon.com, www.amazon.co.uk and smile.amazon.de all give "amazon". Hosting platforms
+ * (myshopify.com, blogspot.com...) keep the owner's name: shop-a.myshopify.com is its own site.
  */
 export function siteName(hostname) {
   const domain = registrableDomain(hostname);
   if (!domain) return '';
   if (privateSuffixOf(domain)) return domain;
+  if (IPV4.test(domain) || domain.includes(':')) return domain;
   return domain.split('.')[0];
+}
+
+/**
+ * A key that is the same for the same page written in slightly different ways:
+ * www or no www, a trailing slash, upper case in the host, a different order of the parameters.
+ */
+export function leadKey(url) {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase().replace(/^(www|m)\./, '').replace(/\.$/, '');
+    const path = parsed.pathname.replace(/\/+$/, '') || '/';
+    const params = [...parsed.searchParams.entries()].map(([key, value]) => `${key}=${value}`).sort().join('&');
+    return `${host}${path}${params ? `?${params}` : ''}`;
+  } catch {
+    return String(url ?? '');
+  }
 }
 
 function validLevel(level) {
@@ -96,22 +114,27 @@ function validLevel(level) {
 
 /**
  * Evaluate a list of leads ({ url, level }).
- * ready === at least two "exact" leads on two different registrable domains.
+ * ready === at least two "exact" leads on two different sites (see the top of this file).
  */
 export function evaluate(leads) {
   const list = Array.isArray(leads) ? leads : [];
   const exact = list.filter((lead) => validLevel(lead?.level) === 'exact' && lead?.url);
   const exactDomains = [...new Set(exact.map((lead) => domainOfUrl(lead.url)).filter(Boolean))];
-  const ready = exactDomains.length >= 2;
-  const sites = [...new Set(exactDomains.map((domain) => siteName(domain)))];
+  const exactSites = [...new Set(exactDomains.map((domain) => siteName(domain)).filter(Boolean))];
+  const ready = exactSites.length >= 2;
+  // one domain to show per site (amazon.com and amazon.fr are shown as amazon.com)
+  const siteDomains = exactSites.map((site) => exactDomains.find((domain) => siteName(domain) === site));
   return {
     ready,
     total: list.length,
     exactCount: exact.length,
     exactDomains,
+    exactSites,
+    siteDomains,
+    sitesMissing: Math.max(0, 2 - exactSites.length),
     domainsMissing: Math.max(0, 2 - exactDomains.length),
-    // true when the sources are ready but look like one shop in several countries
-    sameShopWarning: ready && sites.length < 2,
+    // true when there are two domains but they look like one shop in several countries
+    sameShop: !ready && exactDomains.length >= 2,
     byLevel: LEVELS.reduce((acc, level) => {
       acc[level] = list.filter((lead) => validLevel(lead?.level) === level).length;
       return acc;
@@ -146,9 +169,8 @@ export function nextIdeas(work) {
     add('otherWebsite');
     add('otherCountry');
   } else if (!result.ready) {
-    // two exact leads, but on the same domain
+    // two exact leads, but on the same site: another shop is needed, not another country of the same shop
     add('otherWebsite');
-    add('otherCountry');
   }
   if (!String(w.brand || '').trim() && w.kind !== 'place') add('brand');
   if (w.kind === 'place') add('map');

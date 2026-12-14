@@ -3,6 +3,8 @@
 import { h, icon } from './dom.js';
 import { t, getLanguage, getLanguages, setLanguage } from './i18n.js';
 import { setLang } from './store.js';
+import { HOTLINES } from './lib/hotlines.js';
+import { officialTitle } from './lib/objects.js';
 
 let uid = 0;
 export const nextId = (prefix = 'id') => `${prefix}-${++uid}`;
@@ -94,4 +96,38 @@ export function choiceGroup({ name, legend, options, value, onChange, hintId }) 
 /** The question at the top of a step of the guided sheet. */
 export function stepHeading(text) {
   return h('h2', { class: 'step-title', tabindex: '-1', 'data-heading': '' }, text);
+}
+
+/**
+ * A text that comes from the official sources (a title, a program name): it is written in English,
+ * so it is marked as English and is never put inside a sentence of another language.
+ */
+export function foreign(text, className = null) {
+  return h('span', { lang: 'en', class: className }, text);
+}
+
+/** What to call an object on screen: the official title, or its reference when the title was only guessed. */
+export function objectName(object) {
+  const title = officialTitle(object);
+  if (title) return title;
+  return object?.reference ? t('list.untitledRef', { reference: object.reference }) : t('list.untitled');
+}
+
+/**
+ * "If you see something shocking or a child in danger": what to do, the emergency numbers and the
+ * hotlines. Only the home page of each organization is linked, so no address goes stale.
+ * compact: only the advice and the numbers.
+ */
+export function helpBlock({ program = null, compact = false } = {}) {
+  const id = nextId('help');
+  const emergencyKey = program?.region === 'US' ? 'help.emergency.us' : (program?.region === 'EU' ? 'help.emergency.eu' : 'help.emergency.any');
+  return h('section', { class: 'panel help-box', 'aria-labelledby': id },
+    h('h2', { id, class: 'help-title' }, icon('heart'), h('span', null, t('help.title'))),
+    h('p', null, t('help.text')),
+    h('p', { class: 'help-emergency' }, t(emergencyKey)),
+    compact ? null : [
+      program?.pageUrl ? h('p', null, externalLink({ label: t('list.openOfficial'), href: program.pageUrl, className: 'btn btn-secondary' })) : null,
+      h('p', { class: 'muted' }, t('help.hotlines')),
+      h('ul', { class: 'button-row' }, HOTLINES.map((line) => h('li', null, externalLink({ label: t(`hotline.${line.id}.short`), href: line.url, className: 'btn btn-secondary' }))))
+    ]);
 }

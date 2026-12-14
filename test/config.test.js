@@ -90,7 +90,7 @@ const FORBIDDEN = /GOOGLE_VISION|SERPAPI|GOOGLE_CSE|EBAY_|BESTBUY|UPCITEMS|visio
 test('aucune clé, aucune API payante dans le serveur, la configuration et le déploiement', () => {
   const files = [
     ...listFiles(path.join(ROOT, 'proxy')),
-    ...['package.json', '.env.example', 'docker-compose.yml', 'Caddyfile', '.dockerignore', '.github/workflows/ci.yml']
+    ...['package.json', '.env.example', 'docker-compose.yml', 'Caddyfile', '.dockerignore', '.github/workflows/ci.yml', 'README.md', 'CONTRIBUTING.md']
       .filter(exists).map((relative) => path.join(ROOT, relative)),
     ...listFiles(path.join(ROOT, 'deploy'))
   ];
@@ -177,4 +177,51 @@ test('.gitignore et .dockerignore : données et secrets hors dépôt et hors ima
   assert.match(read('.gitignore'), /^\.env$/m);
   assert.match(read('.dockerignore'), /^\.env$/m);
   assert.match(read('.dockerignore'), /^data$/m);
+});
+
+test('docker-compose : aucune injection du .env entier, liste explicite de variables', () => {
+  const compose = read('docker-compose.yml');
+  assert.doesNotMatch(compose, /^\s*env_file:/m, 'env_file injecterait toutes les variables du .env (dont d\'anciennes clés)');
+  const service = compose.slice(compose.indexOf('  loupe:'), compose.indexOf('  caddy:'));
+  const names = [...service.matchAll(/^ {6}([A-Z][A-Z0-9_]*):/gm)].map((match) => match[1]);
+  assert.deepEqual(names.sort(), ['DATA_DIR', 'NODE_ENV', 'PORT', 'RATE_LIMIT', 'TRUST_PROXY']);
+  assert.match(service, /RATE_LIMIT: \$\{RATE_LIMIT:-60\}/);
+  assert.match(service, /TRUST_PROXY: \$\{TRUST_PROXY:-loopback, linklocal, uniquelocal\}/);
+});
+
+test('Caddyfile : aucun en-tête de sécurité en double (ils viennent de Node), compression et masquage de Server conservés', () => {
+  const caddyfile = read('Caddyfile');
+  for (const name of ['Strict-Transport-Security', 'X-Frame-Options', 'X-Content-Type-Options', 'Referrer-Policy', 'Permissions-Policy', 'Content-Security-Policy']) {
+    assert.doesNotMatch(caddyfile, new RegExp(`^\\s*${name}\\b`, 'mi'), name);
+  }
+  assert.match(caddyfile, /^\s*-Server\s*$/m);
+  assert.match(caddyfile, /encode zstd gzip/);
+  assert.match(caddyfile, /reverse_proxy loupe:3000/);
+});
+
+test('installeur VPS : prévient quand un ancien .env contient des clés (jamais transmises au conteneur)', () => {
+  const installer = read('deploy/installer-vps.sh');
+  assert.match(installer, /_KEY\|_ID\|_SECRET\|_TOKEN/);
+});
+
+test('README et CONTRIBUTING décrivent la version actuelle (aucune clé, aucun Vercel, aucun api/, variables à jour)', () => {
+  const readme = read('README.md');
+  const contributing = read('CONTRIBUTING.md');
+  for (const [name, text] of [['README.md', readme], ['CONTRIBUTING.md', contributing]]) {
+    assert.doesNotMatch(text, /vercel|(?<![\w/])api\/|public\/app\.js|public\/i18n\.js|trust-proxy\.test|MAX_IMAGE_MB|code d'accès|codes d'accès/i, name);
+  }
+  for (const variable of ['PORT', 'RATE_LIMIT', 'TRUST_PROXY', 'DATA_DIR', 'CADDY_DOMAIN']) assert.match(readme, new RegExp(`\`${variable}\``), variable);
+  assert.match(readme, /Limites honnêtes/);
+  assert.match(readme, /docs\/ARCHITECTURE\.md/);
+  // chaque fichier de proxy/ cité dans CONTRIBUTING existe vraiment
+  for (const [, file] of contributing.matchAll(/`(proxy\/[\w.-]+\.js|public\/[\w./-]+\.(?:html|css)|docs\/[\w.-]+\.md|deploy\/[\w.-]+\.sh)`/g)) assert.ok(exists(file), file);
+});
+
+test('contrat : la section « Mises à jour phase 2 » documente les champs ajoutés', () => {
+  const doc = read('docs/ARCHITECTURE.md');
+  assert.match(doc, /## Mises à jour phase 2/);
+  for (const term of ['sensitive', 'count', 'firstSeen', 'base de référence', 'warnings', 'incomplete', 'reason', 'openFacts', 'Allow: GET, HEAD', 'Retry-After', 'tip.email', 'DHS / HSI (United States)']) {
+    assert.ok(doc.includes(term), term);
+  }
+  assert.doesNotMatch(doc, /États-Unis|Australie\)/);
 });

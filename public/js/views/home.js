@@ -2,7 +2,7 @@
 
 import { h, icon } from '../dom.js';
 import { t } from '../i18n.js';
-import { languagePicker, pageHeading } from '../components.js';
+import { helpBlock, languagePicker, pageHeading } from '../components.js';
 
 export function render({ rerender }) {
   const safety = [
@@ -18,6 +18,7 @@ export function render({ rerender }) {
     h('a', { class: 'btn btn-primary btn-xl', href: '#/list' }, t('home.start'), icon('next')),
     h('ul', { class: 'safety', 'aria-label': t('home.safetyTitle') },
       safety.map(([name, key]) => h('li', null, h('span', { class: 'safety-icon' }, icon(name)), h('span', null, t(key))))),
+    helpBlock({ compact: true }),
     h('p', { class: 'home-link' }, h('a', { class: 'link-big', href: '#/how' }, icon('book'), t('home.how'))),
     languagePicker(() => rerender('language')),
     h('p', { class: 'fineprint' }, t('home.free'))

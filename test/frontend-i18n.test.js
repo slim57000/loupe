@@ -112,11 +112,14 @@ test('families of keys built in the code are complete', async () => {
   for (const level of LEVELS) needs.push(`level.${level}`, `level.${level}.hint`);
   for (const kind of KINDS) needs.push(`kind.${kind}`);
   for (const step of STEPS) needs.push(`sheet.step.${step}`);
-  for (const line of HOTLINES) needs.push(`hotline.${line.id}.name`, `hotline.${line.id}.desc`, `hotline.${line.id}.action`);
+  for (const line of HOTLINES) needs.push(`hotline.${line.id}.name`, `hotline.${line.id}.desc`, `hotline.${line.id}.action`, `hotline.${line.id}.short`);
   for (let n = 1; n <= 4; n += 1) needs.push(`how.s${n}.title`, `how.s${n}.text`, `how.s${n}.example`);
   for (const code of ['wholePicture', 'readWords', 'area', 'betterMatch', 'otherWebsite', 'otherCountry', 'brand', 'map', 'zoomDetail']) needs.push(`ready.idea.${code}`);
   const absent = needs.filter((key) => !(key in en));
   assert.deepEqual(absent, []);
+  // the block "if you see something shocking" and the screen of objects that show a person
+  for (const key of ['help.title', 'help.text', 'help.emergency.us', 'help.emergency.eu', 'help.emergency.any', 'help.hotlines',
+    'sensitive.title', 'sensitive.text', 'sensitive.text2', 'sensitive.official', 'sensitive.another']) assert.ok(key in en, key);
   for (const key of ['viewer.contrastLevel0', 'viewer.contrastLevel1', 'viewer.contrastLevel2', 'list.linkOnly.default', 'list.sendTip', 'list.linkOnly.ecap', 'list.tip.ecap']) assert.ok(key in en, key);
   for (const status of ['todo', 'doing', 'done', 'skipped']) assert.ok(`status.${status}` in en, `status.${status}`);
   assert.ok(SHOP_COUNTRIES.length > 5);
@@ -127,12 +130,14 @@ test('every reason the code can give for refusing an address, a note or a file h
   const { parseImport } = await lib('schema.js');
   const reasons = new Set();
   for (const input of ['', 'x'.repeat(3000), 'not a link', 'ftp://a.example/x', 'https://user:pw@shop.example/x', 'http://10.0.0.1/a',
-    'https://www.instagram.com/someone/', 'https://www.facebook.com/jane.doe', 'https://www.google.com/search?q=a', 'https://www.europol.europa.eu/stopchildabuse']) {
+    'https://www.instagram.com/someone/', 'https://www.facebook.com/jane.doe', 'https://www.google.com/search?q=a', 'https://www.europol.europa.eu/stopchildabuse',
+    'https://bit.ly/abc', 'https://l.facebook.com/l.php?u=https%3A%2F%2Fshop.example', 'https://web.archive.org/web/2020/https://shop.example/a', 'https://www.ebay.com/usr/someone']) {
     const result = checkLeadUrl(input, { officialHosts: ['europol.europa.eu'] });
     assert.equal(result.ok, false, input);
     reasons.add(`found.err.${result.reason}`);
   }
-  assert.ok(reasons.size >= 9, `saw ${[...reasons].join(', ')}`);
+  assert.ok(reasons.size >= 12, `saw ${[...reasons].join(', ')}`);
+  for (const reason of ['short-link', 'redirector', 'mirror']) assert.ok(reasons.has(`found.err.${reason}`), reason);
   for (const input of ['write jane@example.com', 'call 06 12 34 56 78', 'seen by @jane_doe']) {
     const result = checkNote(input);
     assert.equal(result.ok, false, input);
@@ -220,4 +225,28 @@ test('the DHS tip line number becomes a phone link', async () => {
   const link = mailtoLink({ email: 'Know2Protect@hq.dhs.gov' }, 'Subject here', 'Body & more');
   assert.match(link, /^mailto:Know2Protect@hq\.dhs\.gov\?subject=Subject%20here&body=Body%20%26%20more$/);
   assert.equal(mailtoLink({}, 'x', 'y'), '');
+});
+
+// ---------- wording rules of the English catalog ----------
+
+test('English is US English, plain, and the only person to contact is the official agency', () => {
+  const all = Object.values(en).join('\n');
+  assert.doesNotMatch(all, /\b(colour|colours|catalogue|favourite|neighbour|centre|licence)\b/i);
+  assert.doesNotMatch(all, /\b(Mac|iPad|iPhone|Android|Windows)\b/);
+  assert.match(en['home.safety1'], /official agency/i);
+  assert.doesNotMatch(en['home.safety1'], /^Never contact anyone\./);
+  assert.match(en['report.onlyAgency'], /official agency/i);
+  assert.doesNotMatch(all, /no personal information/i);
+});
+
+test('the three new refusal texts ask for the final page address', () => {
+  assert.match(en['found.err.short-link'], /final page address/);
+  assert.match(en['found.err.redirector'], /final page address/);
+  assert.match(en['found.err.mirror'], /real page/);
+});
+
+test('a half-working brand check never says "nothing found" without saying it could not check', () => {
+  assert.match(en['tools.brand.incomplete'], /does not mean there is nothing/i);
+  assert.match(en['tools.brand.error'], /does not mean nothing/i);
+  assert.match(en['ready.removed'], /solved/);
 });

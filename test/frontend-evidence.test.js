@@ -75,19 +75,38 @@ test('empty, missing or invalid input is never ready', async () => {
   assert.equal(evaluate([{ url: 'garbage', level: 'exact' }, { url: 'also garbage', level: 'exact' }]).ready, false);
 });
 
-test('the same shop in two countries is ready (contract) but gets a warning', async () => {
-  const { evaluate } = await lib('evidence.js');
+test('the same shop in several countries counts as ONE site, so it is not ready', async () => {
+  const { evaluate, siteName } = await lib('evidence.js');
   const result = evaluate([
-    { url: 'https://www.amazon.de/dp/1', level: 'exact' },
-    { url: 'https://www.amazon.fr/dp/1', level: 'exact' }
+    { url: 'https://www.amazon.com/dp/1', level: 'exact' },
+    { url: 'https://www.amazon.co.uk/dp/1', level: 'exact' },
+    { url: 'https://www.amazon.de/dp/1', level: 'exact' }
   ]);
-  assert.equal(result.ready, true);
-  assert.equal(result.sameShopWarning, true);
-  const other = evaluate([
+  assert.equal(result.ready, false);
+  assert.equal(result.exactCount, 3);
+  assert.deepEqual(result.exactSites, ['amazon']);
+  assert.equal(result.sitesMissing, 1);
+  assert.equal(result.sameShop, true);
+  // two merchants are enough, whatever their country
+  const two = evaluate([
     { url: 'https://www.amazon.de/dp/1', level: 'exact' },
     { url: 'https://www.ebay.fr/itm/1', level: 'exact' }
   ]);
-  assert.equal(other.sameShopWarning, false);
+  assert.equal(two.ready, true);
+  assert.equal(two.sameShop, false);
+  assert.equal(two.sitesMissing, 0);
+  // the name of a site: the merchant, without www, language or country ending
+  assert.equal(siteName('www.amazon.co.uk'), 'amazon');
+  assert.equal(siteName('m.ebay.de'), 'ebay');
+  assert.equal(siteName('www.shop.example.com.au'), 'example');
+  // hosted shops stay separate: every subdomain is another owner
+  assert.notEqual(siteName('shop-a.myshopify.com'), siteName('shop-b.myshopify.com'));
+});
+
+test('leadKey: the same page written two ways is one page', async () => {
+  const { leadKey } = await lib('evidence.js');
+  assert.equal(leadKey('https://www.Amazon.com/dp/1/?b=2&a=1'), leadKey('https://m.amazon.com/dp/1?a=1&b=2'));
+  assert.notEqual(leadKey('https://amazon.com/dp/1'), leadKey('https://amazon.com/dp/2'));
 });
 
 test('nextIdeas suggests useful next steps and never more than three', async () => {

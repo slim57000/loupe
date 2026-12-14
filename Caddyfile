@@ -15,12 +15,9 @@
     header_up X-Forwarded-Proto {scheme}
   }
 
+  # Les en-têtes de sécurité (HSTS, CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy...) sont posés
+  # par le serveur Node, une seule fois : ne pas les répéter ici (Caddy les ajouterait en double).
   header {
-    Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    X-Content-Type-Options "nosniff"
-    X-Frame-Options "DENY"
-    Referrer-Policy "strict-origin-when-cross-origin"
-    Permissions-Policy "camera=(), microphone=(), geolocation=()"
     -Server
   }
 

@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { ListStore, NEW_WINDOW_MS, REMOVED_KEEP_MS } = require('../proxy/lists');
+const { ListStore, NEW_WINDOW_MS, REMOVED_KEEP_MS, STARTUP_MIN_GAP_MS, isSensitive } = require('../proxy/lists');
 const { PROGRAMS } = require('../proxy/programs');
 const { silentLogger } = require('../proxy/log');
 const { fixture, tempDir } = require('./helpers');
@@ -260,7 +260,7 @@ test('forme exacte du contrat pour les programmes et les objets', async () => {
   assert.deepEqual(Object.keys(payload), ['schema', 'generatedAt', 'programs', 'objects']);
   assert.equal(payload.schema, 1);
   assert.deepEqual(Object.keys(payload.programs[0]), ['id', 'name', 'agency', 'region', 'pageUrl', 'tip', 'linkOnly', 'status', 'lastOk', 'count']);
-  assert.deepEqual(Object.keys(payload.objects[0]), ['id', 'program', 'reference', 'title', 'description', 'pageUrl', 'imageUrl', 'image', 'tip', 'firstSeen', 'lastSeen', 'removedAt', 'state']);
+  assert.deepEqual(Object.keys(payload.objects[0]), ['id', 'program', 'reference', 'title', 'description', 'pageUrl', 'imageUrl', 'image', 'tip', 'firstSeen', 'lastSeen', 'removedAt', 'state', 'sensitive', 'titleGuessed']);
   assert.deepEqual(Object.keys(payload.objects[0].tip), ['kind', 'url', 'phone', 'email']);
   assert.deepEqual(payload.programs.map((program) => [program.id, program.linkOnly]), [['europol', false], ['dhs', false], ['ecap', true], ['accce', true]]);
   for (const linkOnly of payload.programs.filter((program) => program.linkOnly)) {
@@ -449,4 +449,145 @@ test('refreshAll partagé et arrêt propre', async () => {
   assert.ok(store.timer, 'minuterie armée');
   await store.stop();
   assert.equal(store.timer, null);
+});
+
+test('objet sensible : titre ou description évoquant une partie du corps ou une marque sur une personne', () => {
+  for (const [title, description] of [
+    ['Tattoo and/or Room', 'Do you recognize this tattoo or can you make out what it is?'],
+    ['Tattoos', ''], ['Object 1', 'A scar on a forearm'], ['Object 2', 'a BIRTHMARK near the shoulder'], ['Object 3', 'a birth mark'],
+    ['Object 4', 'visible skin'], ['Object 5', 'Is this a mole?'], ['Object 6', 'a navel piercing'], ['Object 7', 'a body part'],
+    ['Object 8', 'a person\'s face'], ['Object 9', 'freckles and bruises'], ['Tattooed arm', '']
+  ]) assert.equal(isSensitive(title, description), true, `${title} / ${description}`);
+  for (const [title, description] of [
+    ['Apartment Complex', 'Do you recognize this apartment complex?'], ['Bathroom Tiles', 'tile design of a bathtub seen in Japan in 2010'],
+    ['T-shirt', 'Have you seen this t-shirt?'], ['Monkey Ball', 'It was seen in Hawai\'i'], ['Scarf', 'a red scarf'], ['Molecule poster', 'a poster'],
+    ['Room', 'A room with a bed and a blanket'], ['Object 11-0001', '']
+  ]) assert.equal(isSensitive(title, description), false, `${title} / ${description}`);
+  assert.equal(isSensitive(null, undefined), false);
+});
+
+test('sensible : chaque objet de /api/objects porte `sensitive` (booléen) ; le DHS « Tattoo and/or Room » est sensible', async () => {
+  const page = `<div class="field__item"><a href="/t.jpg" target="_blank"></a><h3>Tattoo and/or Room<br>(Object Number 25-0010)</h3>
+    <p>Do you recognize this tattoo or can you make out what it is? <a class="usa-button" href="mailto:Identify2Protect@hsi.dhs.gov?subject=Object%3A%2025-0010">Submit Tip for Object Number 25-0010</a></p></div>
+    <div class="field__item"><a href="/b.jpg" target="_blank"></a><h3>Bathroom Painting<br>(Object Number 25-0007)</h3>
+    <p>Do you recognize this painting? <a class="usa-button" href="mailto:Identify2Protect@hsi.dhs.gov?subject=Object%3A%2025-0007">Submit Tip for Object Number 25-0007</a></p></div>`;
+  const { store } = makeStore({ pages: { [EUROPOL_URL]: europolPage(['C11112025'], { summary: 'Have you seen this scar?' }), [DHS_URL]: page } });
+  await store.refreshAll();
+  const flags = Object.fromEntries(store.publicPayload().objects.map((object) => [object.id, object.sensitive]));
+  assert.deepEqual(flags, { 'europol-c11112025': true, 'dhs-25-0010': true, 'dhs-25-0007': false });
+  // le drapeau survit à la persistance (il est recalculé, jamais lu depuis un fichier)
+  const reloaded = makeStore({ pages: {} }).store;
+  reloaded.ingest(JSON.parse(store.serialize()));
+  assert.deepEqual(Object.fromEntries(reloaded.publicPayload().objects.map((object) => [object.id, object.sensitive])), flags);
+  const forged = JSON.parse(store.serialize());
+  forged.objects.forEach((object) => { object.sensitive = false; });
+  reloaded.ingest(forged);
+  assert.equal(reloaded.publicPayload().objects.find((object) => object.id === 'dhs-25-0010').sensitive, true, 'un fichier trafiqué ne peut pas retirer le drapeau');
+});
+
+test('page piégée : refusée, statut « stale » ou « error », anciennes données conservées, jamais de gel', async () => {
+  const trap = '<div class="field__item"><a class="usa-button" href="mailto:a@dhs.gov">x'.repeat(60_000);
+  const { store, pages } = makeStore({ pages: { [EUROPOL_URL]: europolPage(['C11112025']), [DHS_URL]: dhsPage(['27-0001']) } });
+  const started = Date.now();
+  pages[DHS_URL] = trap;
+  await store.refreshAll();
+  assert.ok(Date.now() - started < 2000, `${Date.now() - started} ms`);
+  const dhs = store.publicPayload().programs.find((program) => program.id === 'dhs');
+  assert.equal(dhs.status, 'error');
+  assert.equal(store.meta.get('dhs').error, 'page_not_strictly_valid');
+  pages[DHS_URL] = dhsPage(['27-0001']);
+  await store.refreshAll();
+  assert.equal(store.publicPayload().programs.find((program) => program.id === 'dhs').status, 'ok');
+  pages[DHS_URL] = trap;
+  await store.refreshAll();
+  const stale = store.publicPayload();
+  assert.equal(stale.programs.find((program) => program.id === 'dhs').status, 'stale');
+  assert.deepEqual(stale.objects.filter((object) => object.program === 'dhs').map((object) => object.id), ['dhs-27-0001'], 'données conservées');
+});
+
+test('redémarrage < 10 min après un premier échec : liste vide => on retente tout de suite (pas 6 h plus tard)', async () => {
+  const dir = await tempDir();
+  const pages = { [EUROPOL_URL]: new Error('blocked'), [DHS_URL]: new Error('blocked') };
+  const first = makeStore({ pages, dataDir: dir });
+  await first.store.refreshAll({ startup: true });
+  assert.equal(first.store.publicPayload().objects.length, 0);
+  assert.equal(first.store.publicPayload().programs[0].status, 'error');
+  assert.ok(first.store.meta.get('europol').lastTry, 'la tentative est enregistrée');
+
+  // l'opérateur corrige et redémarre 20 secondes plus tard : le snapshot dit « dernière tentative il y a 20 s »
+  const calls = [];
+  const second = makeStore({ pages: {}, dataDir: dir, clock: first.state.now + 20_000 });
+  second.store.fetchPage = async (url) => {
+    calls.push(url);
+    return url === EUROPOL_URL ? europolPage(['C11112025']) : dhsPage(['27-0001']);
+  };
+  await second.store.load();
+  assert.equal(second.store.publicPayload().objects.length, 0);
+  await second.store.refreshAll({ startup: true });
+  assert.ok(calls.includes(EUROPOL_URL) && calls.includes(DHS_URL), 'les deux programmes vides sont retentés malgré la garde de 10 min');
+  assert.deepEqual(second.store.publicPayload().objects.map((object) => object.id).sort(), ['dhs-27-0001', 'europol-c11112025']);
+});
+
+test('redémarrage < 10 min : la garde anti-harcèlement ne protège que les programmes qui ont des données', async () => {
+  const dir = await tempDir();
+  const first = makeStore({ pages: { [EUROPOL_URL]: europolPage(['C11112025']), [DHS_URL]: new Error('down') }, dataDir: dir });
+  await first.store.refreshAll();
+  assert.equal(first.store.publicPayload().programs[1].status, 'error');
+
+  const calls = [];
+  const second = makeStore({ pages: {}, dataDir: dir, clock: first.state.now + 60_000 });
+  second.store.fetchPage = async (url) => {
+    calls.push(url);
+    return url === EUROPOL_URL ? europolPage(['C11112025']) : dhsPage(['27-0001']);
+  };
+  await second.store.load();
+  await second.store.refreshAll({ startup: true });
+  assert.ok(!calls.includes(EUROPOL_URL));
+  assert.ok(calls.includes(DHS_URL));
+  assert.ok(STARTUP_MIN_GAP_MS >= 10 * 60_000);
+});
+
+test('planification : tant qu\'une liste est vide, nouvelle tentative rapide avec un backoff court (2, 4, 8, puis 15 min)', async () => {
+  const { store, state, pages } = makeStore({ pages: { [EUROPOL_URL]: new Error('down'), [DHS_URL]: new Error('down') } });
+  store.random = () => 0.5;
+  const delays = [];
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await store.refreshAll();
+    state.now += 60_000;
+    delays.push(store.nextDelay());
+  }
+  assert.deepEqual(delays.slice(0, 5), [2, 4, 8, 15, 15].map((minutes) => minutes * 60_000));
+  assert.ok(delays.every((delay) => delay <= 15 * 60_000 * 1.2));
+
+  // dès que les listes sont remplies : retour au rythme normal (6 h)
+  pages[EUROPOL_URL] = europolPage(['C11112025']);
+  pages[DHS_URL] = dhsPage(['27-0001']);
+  await store.refreshAll();
+  assert.equal(store.nextDelay(), 6 * 3600_000);
+});
+
+test('start() : l\'échéance suivante est recalculée une fois le premier rafraîchissement fini (échec => court, pas 6 h)', async () => {
+  const { store } = makeStore({ pages: { [EUROPOL_URL]: new Error('down'), [DHS_URL]: new Error('down') } });
+  store.random = () => 0.5;
+  const delays = [];
+  const real = store.nextDelay.bind(store);
+  store.nextDelay = () => {
+    delays.push(real());
+    return 3_600_000;
+  };
+  store.start();
+  while (store.refreshing) await new Promise((resolve) => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await store.stop();
+  assert.equal(delays[0], 6 * 3600_000, 'première échéance, armée avant de savoir');
+  assert.ok(delays.length >= 2, 'recalculée après le premier rafraîchissement');
+  assert.ok(delays.at(-1) <= 15 * 60_000, `${delays.at(-1)} ms`);
+});
+
+test('titleGuessed : vrai pour Europol (titre déduit), faux pour DHS', async () => {
+  const { store } = makeStore({ pages: { [EUROPOL_URL]: europolPage(['C11112025']), [DHS_URL]: dhsPage(['27-0001']) } });
+  await store.refreshAll();
+  const { objects } = store.publicPayload();
+  assert.ok(objects.some((object) => object.program === 'europol') && objects.some((object) => object.program === 'dhs'));
+  for (const object of objects) assert.equal(object.titleGuessed, object.program === 'europol');
 });

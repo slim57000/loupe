@@ -104,7 +104,8 @@ function rawRequest(port, text, { waitMs = 1500 } = {}) {
 
 // Écrit un snapshot de graine (forme de GET /api/objects) dont les images pointent vers `imageHost`.
 // `images` : { reference: chemin sur l'hôte d'images } ; programme d'après la forme de la référence.
-async function writeSeed(dir, imageHost, images, { removed = [], file = 'seed.json' } = {}) {
+// `details` : { reference: { title, description } } pour fixer le texte d'un objet.
+async function writeSeed(dir, imageHost, images, { removed = [], file = 'seed.json', details = {} } = {}) {
   const now = new Date().toISOString();
   const earlier = new Date(Date.now() - 40 * 86_400_000).toISOString();
   const objects = Object.entries(images).map(([reference, imagePath], index) => {
@@ -112,8 +113,8 @@ async function writeSeed(dir, imageHost, images, { removed = [], file = 'seed.js
     return {
       program,
       reference,
-      title: `Object ${reference}`,
-      description: 'Fixture object',
+      title: details[reference]?.title ?? `Object ${reference}`,
+      description: details[reference]?.description ?? 'Fixture object',
       pageUrl: program === 'dhs' ? 'https://www.dhs.gov/know2protect/identify2protect' : 'https://www.europol.europa.eu/stopchildabuse/6000',
       imageUrl: `http://${imageHost}${imagePath}`,
       firstSeen: earlier,

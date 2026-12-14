@@ -4,9 +4,12 @@
 //   GET /api/brand?q=<marque>      Wikidata (marque / entreprise vérifiée) + Open Food Facts
 //   GET /api/barcode/:code         somme de contrôle GTIN puis Open Food / Products / Beauty Facts
 //
-// Garde-fous : jamais plus d'une requête par seconde et par hôte amont (file d'attente bornée),
+// Garde-fous : jamais plus d'une requête par seconde et par hôte amont (file d'attente bornée), et pour
+// la recherche Open Food Facts au plus 8 par minute (quota publié : 10 par minute pour la recherche, 100
+// pour les fiches produit) ; une réponse attendue plus de 15 s est abandonnée proprement (503 + Retry-After) ;
 // cache mémoire, requêtes identiques fusionnées, aucune personne (une entité « humain » est écartée),
-// aucun compte ni pseudo (une requête contenant @ ou une adresse web est refusée).
+// aucun compte ni pseudo (une requête contenant @ ou une adresse web est refusée), aucun caractère
+// invisible ou de contrôle Unicode (inversion bidi, largeur nulle).
 
 const express = require('express');
 const { HttpError, createHostPolicy, fetchBounded } = require('./http');
@@ -33,6 +36,8 @@ const BRAND_CLASSES = new Set([
   'Q161726' // multinational corporation
 ]);
 const HUMAN_CLASS = 'Q5';
+// La recherche Open Food Facts est facultative : si son quota l'obliger à attendre plus de 5 s, on s'en passe (réponse signalée incomplète).
+const SEARCH_START_WITHIN_MS = 5000;
 
 // ------------------------------------------------------------------ validations
 
@@ -56,6 +61,8 @@ function normalizeBrandQuery(value) {
   const text = value.normalize('NFKC').replace(/\s+/g, ' ').trim();
   if (text.length < 2 || text.length > 80) return null;
   if (/[\u0000-\u001f\u007f<>{}\\]/.test(text)) return null;
+  // Contrôles et caractères de format Unicode (U+202E inversion de sens, U+200B largeur nulle, soft hyphen...).
+  if (/\p{C}/u.test(text)) return null;
   if (!/[\p{L}\p{N}]/u.test(text)) return null;
   // Ni compte, ni pseudo, ni adresse web.
   if (text.includes('@') || /:\/\//.test(text) || /^www\./i.test(text) || /^[#]/.test(text)) return null;
@@ -94,26 +101,43 @@ function createLookup({
   fetchImpl,
   now = Date.now,
   minIntervalMs = 1000,
+  // Recherche Open Food Facts : quota publié le plus strict (10 requêtes/minute). 0 = sans plafond (tests, minIntervalMs 0).
+  searchPerMinute = minIntervalMs > 0 ? 8 : 0,
   concurrency = 4,
-  maxQueue = 16,
-  timeoutMs = 8000
+  maxQueue = 6,
+  maxWaitMs = 15_000,
+  timeoutMs = 8000,
+  wait
 } = {}) {
   const policy = createHostPolicy({ exact: ['www.wikidata.org', ...OPEN_FACTS.map((base) => base.host)] });
-  const pacer = createHostPacer({ minIntervalMs, now });
+  const pacer = createHostPacer({ minIntervalMs, now, ...(wait ? { wait } : {}) });
+  const searchPacer = createHostPacer({ minIntervalMs, maxPerWindow: searchPerMinute, windowMs: 60_000, maxQueuePerHost: 3, now, ...(wait ? { wait } : {}) });
   const gate = createGate({ max: concurrency, maxQueue });
   const cache = createCache({ maxEntries: 1000, now });
 
-  async function getJson(url, { accept404 = false } = {}) {
+  // Une recherche attendue plus de `maxWaitMs` (file, cadence, réseau) est abandonnée : 503 « occupé », jamais un chargement sans fin.
+  async function withDeadline(task) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new HttpError('busy', 'Serveur occupé.', { status: 503 })), maxWaitMs);
+    try {
+      return await gate.run(() => task(controller.signal), { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function getJson(url, { accept404 = false, signal, search = false } = {}) {
     const parsed = policy.check(url);
-    const result = await pacer.schedule(parsed.hostname, () => fetchBounded(parsed.toString(), {
+    const result = await (search ? searchPacer : pacer).schedule(parsed.hostname, () => fetchBounded(parsed.toString(), {
       policy,
       maxBytes: 4 * 1024 * 1024,
       timeoutMs,
       maxRedirects: 2,
+      signal,
       fetchImpl,
       acceptStatuses: accept404 ? [404] : [],
       headers: { Accept: 'application/json', 'Accept-Encoding': 'identity' }
-    }));
+    }), { signal, startWithinMs: search ? SEARCH_START_WITHIN_MS : 0 });
     if (result.status === 404) return null;
     try {
       const data = JSON.parse(result.body.toString('utf8'));
@@ -132,15 +156,15 @@ function createLookup({
 
   // --------------------------------------------------------------- Wikidata
 
-  async function wikidataBrands(query) {
+  async function wikidataBrands(query, signal) {
     const search = await getJson(wikidataUrl({
       action: 'wbsearchentities', search: query, language: 'en', uselang: 'en', type: 'item', limit: '5'
-    }));
+    }), { signal });
     const ids = (search?.search || []).map((hit) => hit?.id).filter((id) => /^Q\d{1,12}$/.test(String(id))).slice(0, 5);
     if (!ids.length) return [];
     const detail = await getJson(wikidataUrl({
       action: 'wbgetentities', ids: ids.join('|'), props: 'labels|descriptions|claims', languages: 'en'
-    }));
+    }), { signal });
     const candidates = ids.map((id) => detail?.entities?.[id]).filter((entity) => entity && !entity.missing);
 
     // Jamais de personne : une entité « humain » est écartée quoi qu'elle porte comme nom.
@@ -156,7 +180,7 @@ function createLookup({
     const parents = new Map();
     const classIds = [...toCheck].slice(0, 20);
     if (classIds.length && usable.some((entity) => !qualified.has(entity.id))) {
-      const classes = await getJson(wikidataUrl({ action: 'wbgetentities', ids: classIds.join('|'), props: 'claims', languages: 'en' }));
+      const classes = await getJson(wikidataUrl({ action: 'wbgetentities', ids: classIds.join('|'), props: 'claims', languages: 'en' }), { signal });
       for (const id of classIds) parents.set(id, claimIds(classes?.entities?.[id], 'P279'));
     }
     for (const entity of usable) {
@@ -174,7 +198,7 @@ function createLookup({
     const countryIds = [...new Set([...countryIdsByEntity.values()].flat())];
     const labels = new Map();
     if (countryIds.length) {
-      const countries = await getJson(wikidataUrl({ action: 'wbgetentities', ids: countryIds.join('|'), props: 'labels', languages: 'en' }));
+      const countries = await getJson(wikidataUrl({ action: 'wbgetentities', ids: countryIds.join('|'), props: 'labels', languages: 'en' }), { signal });
       for (const id of countryIds) {
         const label = cleanText(countries?.entities?.[id]?.labels?.en?.value, 80);
         if (label) labels.set(id, label);
@@ -191,14 +215,14 @@ function createLookup({
 
   // --------------------------------------------------------------- Open Food Facts (marque)
 
-  async function openFactsBrand(query) {
+  async function openFactsBrand(query, signal) {
     const slug = slugify(query);
     if (!slug) return { countriesSold: [], stores: [], manufacturingPlaces: [], productCount: 0, source: 'openfoodfacts' };
     const url = new URL(`https://${OPEN_FACTS[0].host}/api/v2/search`);
     url.searchParams.set('brands_tags', slug);
     url.searchParams.set('fields', 'countries_tags,stores_tags,manufacturing_places,manufacturing_places_tags');
     url.searchParams.set('page_size', '50');
-    const data = await getJson(url.toString());
+    const data = await getJson(url.toString(), { signal, search: true });
     const products = Array.isArray(data?.products) ? data.products.filter((item) => item && typeof item === 'object') : [];
     const places = products.map((product) => {
       const tags = tagValues(product.manufacturing_places_tags);
@@ -219,13 +243,15 @@ function createLookup({
   async function brand(rawQuery) {
     const query = normalizeBrandQuery(rawQuery);
     if (!query) throw new HttpError('invalid_query', 'Requête invalide.', { status: 400 });
-    return cache.remember(`brand:${query.toLowerCase()}`, () => gate.run(async () => {
-      const [wikidata, facts] = await Promise.allSettled([wikidataBrands(query), openFactsBrand(query)]);
-      const busy = [wikidata, facts].find((result) => result.status === 'rejected' && result.reason?.code === 'busy');
-      if (busy) throw busy.reason;
+    return cache.remember(`brand:${query.toLowerCase()}`, () => withDeadline(async (signal) => {
+      const [wikidata, facts] = await Promise.allSettled([wikidataBrands(query, signal), openFactsBrand(query, signal)]);
+      // Délai dépassé, ou file Wikidata saturée : « occupé » (503), jamais une réponse tronquée présentée comme complète.
+      if (signal.aborted) throw signal.reason;
+      if (wikidata.status === 'rejected' && wikidata.reason?.code === 'busy') throw wikidata.reason;
       if (wikidata.status === 'rejected' && facts.status === 'rejected') {
         throw new HttpError('upstream_unavailable', 'Services externes indisponibles.', { status: 502 });
       }
+      // Open Food Facts saturé ou en panne : la réponse reste utile, mais elle est signalée incomplète.
       const warnings = [];
       if (wikidata.status === 'rejected') warnings.push('wikidata_unavailable');
       if (facts.status === 'rejected') warnings.push('openfoodfacts_unavailable');
@@ -241,10 +267,10 @@ function createLookup({
     }));
   }
 
-  async function lookupOne(base, code) {
+  async function lookupOne(base, code, signal) {
     const url = new URL(`https://${base.host}/api/v2/product/${code}.json`);
     url.searchParams.set('fields', 'code,product_name,generic_name,brands,countries_tags,stores_tags');
-    const data = await getJson(url.toString(), { accept404: true });
+    const data = await getJson(url.toString(), { accept404: true, signal });
     if (!data || data.status !== 1 || !data.product || typeof data.product !== 'object') return null;
     const product = data.product;
     const name = cleanText(product.product_name || product.generic_name, 200);
@@ -263,16 +289,16 @@ function createLookup({
     if (!check.valid) return { code, valid: false, found: false, product: null, reason: check.reason };
     // Les bases Open ... Facts indexent un UPC-A (12 chiffres) comme un EAN-13 préfixé d'un zéro.
     const queryCode = code.length === 12 ? `0${code}` : code;
-    return cache.remember(`barcode:${code}`, () => gate.run(async () => {
+    return cache.remember(`barcode:${code}`, () => withDeadline(async (signal) => {
       let answered = 0;
       let failed = 0;
       for (const base of OPEN_FACTS) {
         try {
-          const product = await lookupOne(base, queryCode);
+          const product = await lookupOne(base, queryCode, signal);
           answered += 1;
           if (product) return { value: { code, valid: true, found: true, product }, ttlMs: 24 * HOUR };
         } catch (error) {
-          if (error.code === 'busy') throw error;
+          if (error.code === 'busy' || signal.aborted) throw signal.aborted ? signal.reason : error;
           failed += 1;
         }
       }
@@ -296,13 +322,19 @@ function sendLookupError(res, error, log) {
   return res.status(502).set('Cache-Control', 'no-store').json({ error: 'upstream_unavailable' });
 }
 
+// Une réponse incomplète (avertissement, source muette) ne doit jamais être gardée par le navigateur ni par un cache partagé :
+// elle contredirait « pas de fausse piste » (un « rien trouvé » faux resterait affiché).
+function cacheControlFor(result) {
+  return result?.warnings?.length || result?.incomplete ? 'no-store' : 'public, max-age=3600';
+}
+
 function createLookupRouter({ lookup, limiter = (req, res, next) => next(), log }) {
   const router = express.Router();
 
   router.get('/api/brand', limiter, async (req, res) => {
     try {
       const result = await lookup.brand(req.query.q);
-      res.set('Cache-Control', 'public, max-age=3600').json(result);
+      res.set('Cache-Control', cacheControlFor(result)).json(result);
     } catch (error) {
       sendLookupError(res, error, log);
     }
@@ -313,7 +345,7 @@ function createLookupRouter({ lookup, limiter = (req, res, next) => next(), log 
     if (!/^\d{1,14}$/.test(code)) return res.status(400).set('Cache-Control', 'no-store').json({ error: 'invalid_code' });
     try {
       const result = await lookup.barcode(code);
-      return res.set('Cache-Control', 'public, max-age=3600').json(result);
+      return res.set('Cache-Control', cacheControlFor(result)).json(result);
     } catch (error) {
       return sendLookupError(res, error, log);
     }

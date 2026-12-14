@@ -19,7 +19,11 @@ const ROUTES = [
 ];
 
 let currentView = null;
+let currentPath = null;
 let routeToken = 0;
+// where the list was when the person left it, so that "back" finds the same place
+let listScroll = 0;
+const READY_WAIT_MS = 3000;
 
 export function navigate(path) {
   const target = `#${path}`;
@@ -38,6 +42,8 @@ async function route(reason) {
   const scrollY = window.scrollY;
   const token = ++routeToken;
   const path = (location.hash.replace(/^#/, '') || '/').split('?')[0];
+  const previousPath = currentPath;
+  if (previousPath === '/list' && reason !== 'language') listScroll = scrollY;
   let match = null;
   for (const entry of ROUTES) {
     const found = entry.pattern.exec(path);
@@ -52,9 +58,10 @@ async function route(reason) {
   try {
     const module = await match.entry.load();
     if (token !== routeToken) return;
-    const view = module.render({ params: match.params, navigate, rerender: (why) => route(why), focusHeading });
+    const view = module.render({ params: match.params, navigate, rerender: (why) => route(why), focusHeading, reason });
     if (token !== routeToken) { view.dispose?.(); return; }
     currentView = view;
+    currentPath = path;
     app.replaceChildren(view.node);
     document.title = view.title === 'Loupe' ? 'Loupe' : `${view.title} — Loupe`;
     if (keepPlace) {
@@ -64,6 +71,11 @@ async function route(reason) {
     } else if (reason === 'boot') {
       // first page load: leave the focus where the browser put it, so the "skip to the content" link is still the first stop
       window.scrollTo(0, 0);
+    } else if (path === '/list' && previousPath?.startsWith('/o/') && listScroll > 0) {
+      // back from a picture: the list comes back where it was (once its cards are on screen)
+      focusHeading(app);
+      await Promise.race([view.ready, new Promise((resolve) => setTimeout(resolve, READY_WAIT_MS))]);
+      if (token === routeToken) window.scrollTo(0, listScroll);
     } else {
       window.scrollTo(0, 0);
       focusHeading(app);

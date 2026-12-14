@@ -1,6 +1,8 @@
 // Talking to the server: the list of objects and the brand check. Nothing else.
 // The last good list is kept on the device, so the list still opens without a connection.
 
+import { isSensitive } from './lib/objects.js';
+
 const CACHE_KEY = 'loupe.objects.v1';
 const LIST_TIMEOUT_MS = 15000;
 const BRAND_TIMEOUT_MS = 12000;
@@ -11,7 +13,7 @@ let pending = null;
 export class ApiError extends Error {
   constructor(code, message) {
     super(message || code);
-    this.code = code; // 'offline' | 'server' | 'bad' | 'timeout' | 'limit'
+    this.code = code; // 'offline' | 'server' | 'bad' | 'timeout' | 'limit' | 'busy'
   }
 }
 
@@ -21,6 +23,7 @@ async function getJson(path, timeoutMs) {
   try {
     const response = await fetch(path, { headers: { Accept: 'application/json' }, signal: controller.signal });
     if (response.status === 429) throw new ApiError('limit');
+    if (response.status === 503) throw new ApiError('busy'); // the server's queue is full: patience
     if (!response.ok) throw new ApiError('server', String(response.status));
     try {
       return await response.json();
@@ -74,7 +77,10 @@ export function normalizeSnapshot(raw) {
       program: o.program,
       reference: textOrEmpty(o.reference, 60),
       title: textOrEmpty(o.title, 120),
-      description: textOrEmpty(o.description, 600),
+      description: textOrEmpty(o.description, 1500),
+      // false when the title is the one written on the official page, true when the server guessed it
+      titleGuessed: o.titleGuessed === true || o.titleSource === 'guessed' || o.titleSource === 'inferred',
+      sensitive: isSensitive(o),
       pageUrl: /^https:\/\//i.test(o.pageUrl || '') ? o.pageUrl : '',
       imageUrl: /^https:\/\//i.test(o.imageUrl || '') ? o.imageUrl : '',
       image: typeof o.image === 'string' && o.image.startsWith('/') && !o.image.startsWith('//') ? o.image : '',
@@ -121,7 +127,8 @@ export function loadObjects({ force = false } = {}) {
     } catch (error) {
       const cached = readCache();
       if (cached) {
-        shared = { data: cached.data, source: 'cache', savedAt: cached.savedAt };
+        // reason: why the saved list is shown ('offline', 'server', 'limit', 'timeout', 'bad')
+        shared = { data: cached.data, source: 'cache', savedAt: cached.savedAt, reason: error instanceof ApiError ? error.code : 'server' };
         return shared;
       }
       throw error instanceof ApiError ? error : new ApiError('server');
@@ -130,11 +137,6 @@ export function loadObjects({ force = false } = {}) {
     }
   })();
   return pending;
-}
-
-/** Same list without waiting, if we already have it in memory. */
-export function currentObjects() {
-  return shared;
 }
 
 /** Brand check (Wikidata and Open Food Facts through our server). */
@@ -149,9 +151,13 @@ export async function lookupBrand(query) {
     source: textOrEmpty(m?.source, 30) || 'wikidata'
   })).filter((m) => m.label);
   const facts = raw?.openFacts && typeof raw.openFacts === 'object' ? raw.openFacts : null;
+  // a partly failed check ("warnings", "incomplete") is NOT the same as "nothing found"
+  const warnings = (Array.isArray(raw?.warnings) ? raw.warnings : []).map((w) => textOrEmpty(w, 60)).filter(Boolean).slice(0, 5);
   const list = (value) => (Array.isArray(value) ? value.map((v) => textOrEmpty(v, 60)).filter(Boolean).slice(0, 8) : []);
   return {
     query: q,
+    incomplete: warnings.length > 0 || raw?.incomplete === true,
+    warnings,
     matches,
     openFacts: facts ? {
       countriesSold: list(facts.countriesSold),

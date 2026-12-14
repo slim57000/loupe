@@ -6,13 +6,18 @@
 // - Hôtes autorisés : europol.europa.eu, dhs.gov (+ sous-domaines), HTTPS seulement.
 // - Flux direct vers le navigateur, aucune écriture disque, aucune copie en mémoire au-delà d'un bloc.
 // - png / jpeg / webp / gif uniquement (pas de SVG), type vérifié par l'en-tête ET par les premiers octets.
-// - 10 Mo maximum, comptés pendant le flux ; concurrence plafonnée ; abandon si le visiteur part.
+// - 10 Mo maximum, comptés pendant le flux ; concurrence plafonnée ; abandon si le visiteur part ;
+// - un seul visiteur ne peut pas occuper tous les emplacements : au plus `perIpMax` relais en cours par
+//   adresse IP (les suivants patientent en file courte, puis 429) ;
+// - délais : en-têtes amont (15 s), inactivité (8 s sans aucun octet lu ni vidé vers le visiteur) et
+//   plafond total (60 s). Un lecteur trop lent est coupé, une requête abandonnée ne part jamais en amont.
 
 const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const express = require('express');
 const { HttpError, openRequest, declaredLength } = require('./http');
+const { createKeyedGate } = require('./limits');
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,63}$/;
@@ -52,25 +57,45 @@ function createImageRouter({
   log,
   fetchImpl,
   maxBytes = MAX_IMAGE_BYTES,
-  timeoutMs = 20_000
+  headerTimeoutMs = 15_000,
+  idleTimeoutMs = 8_000,
+  totalTimeoutMs = 60_000,
+  perIpMax = 3,
+  perIpQueue = 30,
+  perIpWaitMs = 10_000
 }) {
   const router = express.Router();
+  const ipGate = createKeyedGate({ max: perIpMax, maxQueue: perIpQueue, maxWaitMs: perIpWaitMs, busyCode: 'ip_busy' });
 
-  async function relay(req, res, object, url) {
+  // `gone` : interrompu quand le visiteur part. Une requête abandonnée ne part jamais vers l'amont.
+  async function relay(req, res, object, url, gone) {
+    if (gone.signal.aborted) return;
     const controller = new AbortController();
-    const onClose = () => {
-      if (!res.writableFinished) controller.abort(new HttpError('aborted', 'Visiteur parti.'));
+    const onGone = () => controller.abort(gone.signal.reason);
+    gone.signal.addEventListener('abort', onGone, { once: true });
+    let timedOut = false;
+    let idle = null;
+    const expire = () => {
+      timedOut = true;
+      controller.abort(new HttpError('timeout', 'Délai dépassé.'));
+      // Flux déjà commencé : le visiteur est trop lent (ou l'amont s'est tu), on libère l'emplacement.
+      if (res.headersSent) res.destroy();
     };
-    res.on('close', onClose);
+    const arm = (ms) => {
+      clearTimeout(idle);
+      idle = setTimeout(expire, ms);
+    };
+    arm(headerTimeoutMs);
     let handle;
     try {
       handle = await openRequest(url.toString(), {
         policy,
-        timeoutMs,
+        timeoutMs: totalTimeoutMs,
         signal: controller.signal,
         fetchImpl,
         headers: { Accept: 'image/png,image/jpeg,image/webp,image/gif;q=0.9', 'Accept-Encoding': 'identity' }
       });
+      arm(idleTimeoutMs);
       const { response } = handle;
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
@@ -93,6 +118,7 @@ function createImageRouter({
       while (first.length < 12) {
         const { done, value } = await reader.read();
         if (done) break;
+        arm(idleTimeoutMs);
         first = Buffer.concat([first, Buffer.from(value.buffer, value.byteOffset, value.byteLength)]);
       }
       const sniffed = sniffImageType(first);
@@ -122,6 +148,7 @@ function createImageRouter({
           for (;;) {
             const { done, value } = await reader.read();
             if (done) return;
+            arm(idleTimeoutMs);
             total += value.byteLength;
             if (total > maxBytes) throw new HttpError('too_large', 'Image trop volumineuse.');
             yield Buffer.from(value.buffer, value.byteOffset, value.byteLength);
@@ -132,18 +159,20 @@ function createImageRouter({
       }
       await pipeline(Readable.from(chunks(), { objectMode: false }), res);
     } catch (error) {
+      if (timedOut) log.warn('image_relay_timeout', { id: object.id, started: res.headersSent });
       if (error.code === 'ERR_STREAM_PREMATURE_CLOSE' || error.code === 'aborted') return;
       if (res.headersSent) {
-        log.warn('image_stream_failed', { id: object.id, reason: error.code || error.message });
+        if (!timedOut) log.warn('image_stream_failed', { id: object.id, reason: error.code || error.message });
         res.destroy();
         return;
       }
       // Une redirection vers un hôte non autorisé est un défaut de l'amont : 502, pas 403.
-      log.warn('image_relay_failed', { id: object.id, reason: error.code || error.message });
+      if (!timedOut) log.warn('image_relay_failed', { id: object.id, reason: error.code || error.message });
       if (error.code === 'timeout') fail(res, 504, 'timeout');
       else fail(res, 502, 'image_unavailable');
     } finally {
-      res.off('close', onClose);
+      clearTimeout(idle);
+      gone.signal.removeEventListener('abort', onGone);
       handle?.done();
     }
   }
@@ -163,12 +192,27 @@ function createImageRouter({
     if (req.headers['if-none-match'] === etag) {
       return res.status(304).set({ ETag: etag, 'Cache-Control': 'public, max-age=86400' }).end();
     }
+
+    // Visiteur parti : on quitte la file, rien ne part vers l'amont.
+    const gone = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) gone.abort(new HttpError('aborted', 'Visiteur parti.'));
+    };
+    res.once('close', onClose);
     try {
-      await gate.run(() => relay(req, res, object, url));
+      await ipGate.run(
+        req.ip || 'unknown',
+        () => gate.run(() => relay(req, res, object, url, gone), { signal: gone.signal }),
+        { signal: gone.signal }
+      );
     } catch (error) {
+      if (error.code === 'aborted') return undefined;
+      if (error.code === 'ip_busy') return fail(res, 429, 'too_many_requests', { 'Retry-After': '2' });
       if (error.code === 'busy') return fail(res, 503, 'busy', { 'Retry-After': '3' });
       log.error('image_route_crashed', { reason: error.message });
       return fail(res, 500, 'server_error');
+    } finally {
+      res.off('close', onClose);
     }
     return undefined;
   });

@@ -157,8 +157,8 @@ test('limiteur : 429 avec Retry-After sur /api', async (t) => {
 });
 
 test('limiteur AVANT toute lecture du corps : un POST géant refusé reçoit 429 sans que son corps soit lu', async (t) => {
-  const { server } = await withSeededServer(t, { env: { RATE_LIMIT: '1' } }); // limite globale = 10
-  for (let index = 0; index < 10; index += 1) await (await server.get('/absent.js')).arrayBuffer();
+  const { server } = await withSeededServer(t, { env: { RATE_LIMIT: '1' } }); // limite globale = 10 (hors fichiers statiques)
+  for (let index = 0; index < 10; index += 1) await (await server.get('/anything', { method: 'OPTIONS' })).arrayBuffer();
   // en-têtes envoyés, corps de 50 Mo annoncé mais jamais envoyé : si le serveur attendait le corps, rien ne reviendrait
   const answer = await rawRequest(server.port, 'POST /api/objects HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 52428800\r\n\r\n{');
   assert.equal(answer.timedOut, false, 'réponse immédiate, corps non attendu');
@@ -305,4 +305,129 @@ test('rafraîchissement complet par le vrai chemin réseau (pages officielles si
   assert.equal(calls, 0);
   assert.deepEqual(after.programs.slice(0, 2).map((program) => [program.status, program.count]), [['ok', 4], ['ok', 3]]);
   assert.deepEqual(after.objects, before.objects);
+});
+
+test('repli sur la page d\'accueil : seulement « / » et les chemins sans point hors /api et /vendor ; le reste est un vrai 404', async (t) => {
+  const publicDir = await tempDir();
+  await fsp.mkdir(path.join(publicDir, 'js'));
+  await fsp.mkdir(path.join(publicDir, 'i18n'));
+  await fsp.writeFile(path.join(publicDir, 'index.html'), '<!doctype html><title>Loupe</title>');
+  await fsp.writeFile(path.join(publicDir, 'js', 'main.js'), 'export const ok = true;');
+  const server = await startTestServer({ publicDir, env: { RATE_LIMIT: '1000' } });
+  t.after(() => server.close());
+  const html = { headers: { Accept: 'text/html' } };
+
+  for (const page of ['/', '/une/page', '/liste']) {
+    const response = await server.get(page, html);
+    assert.equal(response.status, 200, page);
+    assert.match(await response.text(), /<title>Loupe/);
+  }
+  const notFound = [
+    '/api', '/api/', '/api/inconnue', '/api/objects/inconnu', '/api/barcode', '/vendor', '/vendor/', '/vendor/absent', '/vendor/tesseract-lang/absent.gz',
+    '/.git/config', '/.env', '/a.b/c', '/js', '/js/', '/js/absent', '/i18n/', '/%00', '/%ff', '/etc/%00passwd'
+  ];
+  for (const pathname of notFound) {
+    const response = await server.get(pathname, html);
+    assert.equal(response.status, 404, pathname);
+    assert.doesNotMatch(await response.text(), /<title>Loupe/, pathname);
+  }
+  const api = await server.get('/api/inconnue', html);
+  assert.deepEqual(await api.json(), { error: 'not_found' });
+  // sans « Accept: text/html » (robot, fetch), jamais la page d'accueil
+  assert.equal((await server.get('/une/page', { headers: { Accept: 'application/json' } })).status, 404);
+});
+
+test('fichiers statiques : plafond séparé et généreux, ils ne consomment pas le quota des autres routes', async (t) => {
+  const publicDir = await tempDir();
+  await fsp.writeFile(path.join(publicDir, 'index.html'), '<!doctype html><title>Loupe</title>');
+  await fsp.writeFile(path.join(publicDir, 'style.css'), 'body{}');
+  const server = await startTestServer({ publicDir, env: { RATE_LIMIT: '2' } }); // API 2/min, global 20/min, statiques 100/min
+  t.after(() => server.close());
+  // 60 chargements de fichiers : bien au-delà du plafond global (20) sans le moindre 429
+  for (let index = 0; index < 60; index += 1) {
+    const response = await server.get('/style.css');
+    assert.equal(response.status, 200, `statique ${index + 1}`);
+    await response.arrayBuffer();
+  }
+  assert.equal((await server.get('/api/status')).status, 200, 'le quota de l\'API est intact');
+  assert.equal((await server.get('/api/status')).status, 200);
+  assert.equal((await server.get('/api/status')).status, 429, 'l\'API reste limitée');
+  // les fichiers ont tout de même un plafond (50 x RATE_LIMIT)
+  let limited = 0;
+  for (let index = 0; index < 60; index += 1) {
+    const response = await server.get('/style.css');
+    if (response.status === 429) limited += 1;
+    await response.arrayBuffer();
+  }
+  assert.ok(limited > 0, 'plafond statique atteint');
+});
+
+test('adresse mal encodée : 400 « bad_request » (jamais 500), pas d\'erreur dans le journal', async (t) => {
+  const lines = [];
+  const { createLogger } = require('../proxy/log');
+  const log = createLogger({ level: 'debug', write: (line) => lines.push(line) });
+  const { server } = await withSeededServer(t, { env: { RATE_LIMIT: '1000' } });
+  const logged = await startTestServer({ log, env: { RATE_LIMIT: '1000' } });
+  t.after(() => logged.close());
+  for (const bad of ['/api/barcode/%', '/api/barcode/%E0%A4%A', '/api/objects/%E0%A4%A/image', '/api/objects/%/image']) {
+    for (const target of [server, logged]) {
+      const response = await target.get(bad);
+      assert.equal(response.status, 400, bad);
+      assert.deepEqual(await response.json(), { error: 'bad_request' });
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+  }
+  // chemins de fichiers : jamais 500 (404 ou 400)
+  for (const bad of ['/%E0%A4%A', '/js/%E0%A4%A', '/vendor/%E0%A4%A', '/%']) {
+    const response = await logged.get(bad);
+    assert.ok([400, 404].includes(response.status), `${bad} : ${response.status}`);
+    await response.arrayBuffer();
+  }
+  assert.ok(!lines.some((line) => /"level":"error"/.test(line)), lines.join('\n'));
+});
+
+test('`sensitive` : booléen sur chaque objet ; vrai pour une partie du corps ou une marque sur une personne, le relais d\'image reste', async (t) => {
+  const host = await startImageHost({ '/ok.png': (req, res) => res.writeHead(200, { 'Content-Type': 'image/png' }).end(PNG_1X1) });
+  const dir = await tempDir();
+  const seed = await writeSeed(dir, host.host, { C11112025: '/ok.png', C22222025: '/ok.png', '25-0010': '/ok.png', '25-0007': '/ok.png' }, {
+    details: {
+      C11112025: { title: 'T-shirt', description: 'Have you seen this t-shirt?' },
+      C22222025: { title: 'Scar', description: 'Can you identify this scar?' },
+      '25-0010': { title: 'Tattoo and/or Room', description: 'Do you recognize this tattoo or can you make out what it is?' },
+      '25-0007': { title: 'Bathroom Painting', description: 'Do you recognize this painting?' }
+    }
+  });
+  const server = await startTestServer({ seed, env: { LOUPE_TEST_IMAGE_HOST: host.host, RATE_LIMIT: '1000' } });
+  t.after(async () => {
+    await server.close();
+    await host.close();
+  });
+  const body = await server.json('/api/objects');
+  assert.ok(body.objects.every((object) => typeof object.sensitive === 'boolean'));
+  assert.deepEqual(Object.fromEntries(body.objects.map((object) => [object.id, object.sensitive])), {
+    'europol-c11112025': false, 'europol-c22222025': true, 'dhs-25-0010': true, 'dhs-25-0007': false
+  });
+  const image = await server.get('/api/objects/dhs-25-0010/image');
+  assert.equal(image.status, 200, 'le relais d\'image reste disponible pour un objet sensible');
+  await image.arrayBuffer();
+});
+
+test('tout texte d\'agence ou de pays renvoyé par l\'API est en anglais (aucun accent, aucun mot français)', async (t) => {
+  const { server } = await withSeededServer(t);
+  const body = await server.json('/api/objects');
+  const texts = body.programs.flatMap((program) => [program.name, program.agency, program.region, program.tip.kind]);
+  assert.deepEqual(body.programs.map((program) => program.agency), ['Europol', 'DHS / HSI (United States)', 'FBI / NCMEC', 'ACCCE / AFP']);
+  assert.deepEqual(body.programs.map((program) => program.name), ['Trace an Object', 'Identify2Protect', 'Endangered Child Alert Program', 'Trace an Object (Australia)']);
+  for (const text of texts) {
+    assert.match(text, /^[\x20-\x7e]+$/, `« ${text} » n'est pas de l'ASCII anglais`);
+    assert.doesNotMatch(text, /États|Etats|Australie|France|Allemagne|Royaume/i);
+  }
+});
+
+test('/api/status et /api/objects : `count` ne compte que les objets non retirés, par programme', async (t) => {
+  const { server } = await withSeededServer(t); // un objet actif et un objet retiré, tous deux Europol
+  const body = await server.json('/api/objects');
+  assert.equal(body.objects.length, 2);
+  assert.equal(body.programs[0].count, 1);
+  assert.equal((await server.json('/api/status')).programs[0].count, 1);
 });

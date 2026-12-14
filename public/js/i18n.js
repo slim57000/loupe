@@ -11,7 +11,7 @@ const catalogs = {};
 const listeners = new Set();
 
 async function fetchJson(path) {
-  const response = await fetch(new URL(path, document.baseURI), { headers: { Accept: 'application/json' } });
+  const response = await fetch(path, { headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`${path}: ${response.status}`);
   return response.json();
 }
@@ -19,7 +19,7 @@ async function fetchJson(path) {
 async function loadCatalog(code) {
   if (catalogs[code]) return catalogs[code];
   try {
-    const data = await fetchJson(`i18n/${code}.json`);
+    const data = await fetchJson(`/i18n/${code}.json`);
     catalogs[code] = data && typeof data === 'object' ? data : {};
   } catch {
     catalogs[code] = {};
@@ -35,7 +35,7 @@ function rebuild() {
 /** Read the list of languages, pick one and load it. Never throws. */
 export async function initI18n(storedLang) {
   try {
-    const index = await fetchJson('i18n/index.json');
+    const index = await fetchJson('/i18n/index.json');
     const valid = (Array.isArray(index) ? index : []).filter((entry) => entry && /^[a-z]{2,3}$/.test(entry.code) && entry.nativeName);
     if (valid.length) languages = valid;
   } catch {

@@ -26,3 +26,5 @@ jobs:
         run: npm test
       - name: Audit (production dependencies)
         run: npm audit --omit=dev --audit-level=high
+      - name: Docker Compose file is valid
+        run: CADDY_DOMAIN=loupe.example.org docker compose --profile https config --quiet

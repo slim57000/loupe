@@ -2,6 +2,7 @@
 // Everything happens in the browser. The picture comes from the same site (no cross-site problem).
 
 import { h, icon } from '../dom.js';
+import { createRetry } from '../lib/retry.js';
 import {
   MIN_ZOOM, clampPan, imageToView, normalizeRotation, outputSize, selectionToImageRect, scaleOf, viewToImage, zoomAround
 } from '../lib/geometry.js';
@@ -52,17 +53,24 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
   const stage = h('div', { class: 'viewer-stage' }, canvas, box, message);
   const hint = h('p', { class: 'viewer-hint', 'aria-live': 'polite' }, t('viewer.hintMove'));
 
-  const tool = (name, label, onClick, extra) => h('button', { type: 'button', class: 'tool', onClick, ...extra }, icon(name), h('span', null, label));
-  const btnZoomIn = tool('zoomIn', t('viewer.zoomIn'), () => zoomBy(1.5), { 'aria-label': t('viewer.zoomInLong') });
-  const btnZoomOut = tool('zoomOut', t('viewer.zoomOut'), () => zoomBy(1 / 1.5), { 'aria-label': t('viewer.zoomOutLong') });
-  const btnContrast = tool('contrast', t('viewer.contrast'), () => cycleContrast(), { 'aria-pressed': 'false', 'aria-label': t('viewer.contrastLong') });
-  const btnTurn = tool('rotate', t('viewer.turn'), () => turn(), { 'aria-label': t('viewer.turnLong') });
-  const btnInvert = tool('invert', t('viewer.invert'), () => toggleInvert(), { 'aria-pressed': 'false', 'aria-label': t('viewer.invertLong') });
-  const btnSelect = tool('select', t('viewer.select'), () => toggleSelect(), { 'aria-pressed': 'false', 'aria-label': t('viewer.selectLong') });
-  const btnReset = tool('reset', t('viewer.reset'), () => reset(), { 'aria-label': t('viewer.resetLong') });
+  // The visible word comes first in the spoken name, then a few words that explain it.
+  const tool = (name, label, long, onClick, extra) => h('button', {
+    type: 'button', class: 'tool', onClick, 'aria-label': long ? `${label}. ${long}` : null, ...extra
+  }, icon(name), h('span', null, label));
+  const btnZoomIn = tool('zoomIn', t('viewer.zoomIn'), t('viewer.zoomInLong'), () => zoomBy(1.5));
+  const btnZoomOut = tool('zoomOut', t('viewer.zoomOut'), t('viewer.zoomOutLong'), () => zoomBy(1 / 1.5));
+  const btnSelect = tool('select', t('viewer.select'), t('viewer.selectLong'), () => toggleSelect(), { 'aria-pressed': 'false' });
+  const btnContrast = tool('contrast', t('viewer.contrast'), t('viewer.contrastLong'), () => cycleContrast(), { 'aria-pressed': 'false' });
+  const btnTurn = tool('rotate', t('viewer.turn'), t('viewer.turnLong'), () => turn());
+  const btnInvert = tool('invert', t('viewer.invert'), t('viewer.invertLong'), () => toggleInvert(), { 'aria-pressed': 'false' });
+  const btnReset = tool('reset', t('viewer.reset'), t('viewer.resetLong'), () => reset());
   const btnClear = h('button', { type: 'button', class: 'btn btn-secondary btn-small', hidden: true, onClick: () => clearSelection(true) }, t('viewer.clearBox'));
-  const toolbar = h('div', { class: 'viewer-tools', role: 'toolbar', 'aria-label': t('viewer.toolbar') }, btnZoomIn, btnZoomOut, btnContrast, btnTurn, btnInvert, btnSelect, btnReset);
-  const element = h('div', { class: 'viewer' }, stage, toolbar, hint, btnClear);
+  // the essentials first (three buttons); the rest is one tap away
+  const toolbar = h('div', { class: 'viewer-tools', role: 'toolbar', 'aria-label': t('viewer.toolbar') }, btnZoomIn, btnZoomOut, btnSelect);
+  const more = h('details', { class: 'viewer-more' },
+    h('summary', null, t('viewer.more')),
+    h('div', { class: 'viewer-tools', role: 'toolbar', 'aria-label': t('viewer.moreToolbar') }, btnContrast, btnTurn, btnInvert, btnReset));
+  const element = h('div', { class: 'viewer' }, stage, toolbar, hint, btnClear, more);
 
   // ---------- drawing ----------
 
@@ -271,7 +279,8 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
   canvas.addEventListener('pointercancel', endPointer);
 
   canvas.addEventListener('wheel', (event) => {
-    if (!loaded) return;
+    // a plain wheel scrolls the page; only a pinch on a trackpad (or Ctrl and the wheel) zooms the picture
+    if (!loaded || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
     const p = localPoint(event);
     const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
@@ -328,6 +337,8 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
 
   // ---------- loading ----------
 
+  let destroyed = false;
+  const retry = createRetry({ reload: () => { image.src = src; }, isCancelled: () => destroyed });
   const loadedPromise = new Promise((resolve) => {
     image.onload = () => {
       loaded = true;
@@ -336,9 +347,10 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
       resolve(true);
     };
     image.onerror = () => {
+      if (!destroyed && retry()) return; // a busy server: try again a little later
       failed = true;
       message.textContent = t('viewer.error');
-      for (const button of toolbar.querySelectorAll('button')) button.disabled = true;
+      for (const button of element.querySelectorAll('button')) button.disabled = true;
       hint.hidden = true;
       onError();
       resolve(false);
@@ -390,6 +402,7 @@ export function createViewer({ src, alt, t, announce = () => {}, onSelect = () =
     exportArea,
     reset,
     destroy() {
+      destroyed = true;
       cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       pointers.clear();

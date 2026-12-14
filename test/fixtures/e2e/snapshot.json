@@ -1,0 +1,455 @@
+{
+ "_readme": "Fixture for test/e2e/smoke.e2e.js: same shape as GET /api/objects (16 active, 1 new = dhs-27-0003, 1 removed = europol-c56012024, 1 sensitive = dhs-25-0010). Images are served by fake-image-host.mjs on 127.0.0.1:4030. Seed: NODE_ENV=test LOUPE_SEED_SNAPSHOT=<this file> LOUPE_TEST_IMAGE_HOST=127.0.0.1:4030 PORT=3800 node proxy/server.js. All brands in the pictures are made up.",
+ "schema": 1,
+ "generatedAt": "2026-12-14T03:12:23.795Z",
+ "programs": [
+  {
+   "id": "europol",
+   "name": "Trace an Object",
+   "agency": "Europol",
+   "region": "EU",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse",
+    "phone": null,
+    "email": null
+   },
+   "linkOnly": false,
+   "status": "ok",
+   "lastOk": "2026-12-14T03:12:23.795Z",
+   "count": 9
+  },
+  {
+   "id": "dhs",
+   "name": "Identify2Protect",
+   "agency": "DHS / HSI (United States)",
+   "region": "US",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "linkOnly": false,
+   "status": "ok",
+   "lastOk": "2026-12-14T03:12:23.795Z",
+   "count": 8
+  },
+  {
+   "id": "ecap",
+   "name": "Endangered Child Alert Program",
+   "agency": "FBI / NCMEC",
+   "region": "US",
+   "pageUrl": "https://www.fbi.gov/wanted/ecap",
+   "tip": {
+    "kind": "form",
+    "url": "https://tips.fbi.gov/",
+    "phone": "1-800-CALL-FBI",
+    "email": null
+   },
+   "linkOnly": true,
+   "status": "link-only",
+   "lastOk": null,
+   "count": 0
+  },
+  {
+   "id": "accce",
+   "name": "Trace an Object (Australia)",
+   "agency": "ACCCE / AFP",
+   "region": "AU",
+   "pageUrl": "https://www.accce.gov.au/",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.accce.gov.au/",
+    "phone": null,
+    "email": null
+   },
+   "linkOnly": true,
+   "status": "link-only",
+   "lastOk": null,
+   "count": 0
+  }
+ ],
+ "objects": [
+  {
+   "id": "europol-c46012025",
+   "program": "europol",
+   "reference": "C46012025",
+   "title": "Tiles",
+   "description": "Can you provide more details about these tiles?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6444",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c46012025.png",
+   "image": "/api/objects/europol-c46012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6444",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c45012025",
+   "program": "europol",
+   "reference": "C45012025",
+   "title": "T-shirt",
+   "description": "Have you seen this t-shirt?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6443",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c45012025.png",
+   "image": "/api/objects/europol-c45012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6443",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c24012025",
+   "program": "europol",
+   "reference": "C24012025",
+   "title": "Blouse",
+   "description": "Is this blouse familiar to you?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6442",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c24012025.png",
+   "image": "/api/objects/europol-c24012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6442",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c12012025",
+   "program": "europol",
+   "reference": "C12012025",
+   "title": "Clothing item",
+   "description": "Do you recognise this clothing item?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6432",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c12012025.png",
+   "image": "/api/objects/europol-c12012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6432",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c59012024",
+   "program": "europol",
+   "reference": "C59012024",
+   "title": "T-shirt",
+   "description": "Can you identify this t-shirt?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6316",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c59012024.png",
+   "image": "/api/objects/europol-c59012024/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6316",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c35012025",
+   "program": "europol",
+   "reference": "C35012025",
+   "title": "Logo",
+   "description": "Is this logo familiar to you?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6310",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c35012025.png",
+   "image": "/api/objects/europol-c35012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6310",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c34012025",
+   "program": "europol",
+   "reference": "C34012025",
+   "title": "T-shirt",
+   "description": "Do you recognise this t-shirt?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6309",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c34012025.png",
+   "image": "/api/objects/europol-c34012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6309",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c20012025",
+   "program": "europol",
+   "reference": "C20012025",
+   "title": "Logo",
+   "description": "Have you seen this logo?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6307",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c20012025.png",
+   "image": "/api/objects/europol-c20012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6307",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c18012025",
+   "program": "europol",
+   "reference": "C18012025",
+   "title": "Logo on clothing item",
+   "description": "Do you recognise the logo on this clothing item?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6226",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c18012025.png",
+   "image": "/api/objects/europol-c18012025/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6226",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "europol-c56012024",
+   "program": "europol",
+   "reference": "C56012024",
+   "title": "Logo",
+   "description": "Are you able to identify the depicted logo?",
+   "pageUrl": "https://www.europol.europa.eu/stopchildabuse/6078",
+   "imageUrl": "http://127.0.0.1:4030/img/europol-c56012024.png",
+   "image": "/api/objects/europol-c56012024/image",
+   "tip": {
+    "kind": "form",
+    "url": "https://www.europol.europa.eu/stopchildabuse/6078",
+    "phone": null,
+    "email": null
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-11-04T03:12:23.795Z",
+   "removedAt": "2026-12-09T03:12:23.795Z",
+   "state": "removed",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-27-0003",
+   "program": "dhs",
+   "reference": "27-0003",
+   "title": "Apartment Complex",
+   "description": "Do you recognize this apartment complex?",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-27-0003.png",
+   "image": "/api/objects/dhs-27-0003/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-12-12T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "new",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-27-0002",
+   "program": "dhs",
+   "reference": "27-0002",
+   "title": "Blanket",
+   "description": "Can you share any information about this blanket?",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-27-0002.png",
+   "image": "/api/objects/dhs-27-0002/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-25-0003",
+   "program": "dhs",
+   "reference": "25-0003",
+   "title": "Flag and/or Tapestry",
+   "description": "Do you recognize this flag or tapestry hanging behind the TV (the blue screen)? These two images depict different portions of the same object, under different lighting conditions.",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-25-0003.png",
+   "image": "/api/objects/dhs-25-0003/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-25-0006",
+   "program": "dhs",
+   "reference": "25-0006",
+   "title": "Monkey Ball",
+   "description": "Do you recognize this object? It was seen in Hawai'i.",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-25-0006.png",
+   "image": "/api/objects/dhs-25-0006/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-25-0007",
+   "program": "dhs",
+   "reference": "25-0007",
+   "title": "Bathroom Painting",
+   "description": "This object may be a painting seen in a bathroom. Have you seen this before?",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-25-0007.png",
+   "image": "/api/objects/dhs-25-0007/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-25-0008",
+   "program": "dhs",
+   "reference": "25-0008",
+   "title": "Bathroom Tiles",
+   "description": "This image depicts the tile design of a bathtub seen in Japan in 2010. Do you know where in Japan this is located, including potentially in a hotel or an apartment?",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-25-0008.png",
+   "image": "/api/objects/dhs-25-0008/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-25-0009",
+   "program": "dhs",
+   "reference": "25-0009",
+   "title": "Shirt and/or Blanket",
+   "description": "Do you recognize this shirt and this blanket?",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-25-0009.png",
+   "image": "/api/objects/dhs-25-0009/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": false
+  },
+  {
+   "id": "dhs-25-0010",
+   "program": "dhs",
+   "reference": "25-0010",
+   "title": "Tattoo and/or Room",
+   "description": "Do you recognize this tattoo or can you make out what it is? Or do you recognize this room?",
+   "pageUrl": "https://www.dhs.gov/know2protect/identify2protect",
+   "imageUrl": "http://127.0.0.1:4030/img/dhs-25-0010.png",
+   "image": "/api/objects/dhs-25-0010/image",
+   "tip": {
+    "kind": "email",
+    "url": "https://www.dhs.gov/know2protect/identify2protect",
+    "phone": "1-833-591-KNOW",
+    "email": "identify2protect@hsi.dhs.gov"
+   },
+   "firstSeen": "2026-11-04T03:12:23.795Z",
+   "lastSeen": "2026-12-14T03:12:23.795Z",
+   "removedAt": null,
+   "state": "active",
+   "sensitive": true
+  }
+ ]
+}

@@ -26,6 +26,23 @@ const STARTUP_MIN_GAP_MS = 10 * MINUTE;
 const MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024;
 const SNAPSHOT_FILE = 'snapshot.json';
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{2,63}$/;
+// Liste vide : on réessaie vite (2 min, puis le double à chaque échec, plafonné à 15 min) tant qu'un programme n'a aucun objet.
+const EMPTY_RETRY_BASE_MS = 2 * MINUTE;
+const EMPTY_RETRY_MAX_MS = 15 * MINUTE;
+
+// Objet « sensible » : le titre ou la description évoque une partie du corps ou une marque sur une
+// personne. L'interface ne propose AUCUNE recherche par image pour ces objets (jamais d'identification
+// de personnes). Liste volontairement prudente : un faux positif coûte un outil, un faux négatif pas.
+const SENSITIVE_PATTERN = new RegExp([
+  'tattoos?', 'tattooed', 'tattooing', 'tatoos?',
+  'scars?', 'scarred', 'birth[- ]?marks?', 'skin', 'body', 'bodies', 'faces?', 'facial',
+  'moles?', 'piercings?', 'pierced', 'freckles?', 'wounds?', 'bruises?', 'bruised',
+  'nude', 'naked', 'nudity', 'genitals?'
+].map((word) => `\\b${word}\\b`).join('|'), 'i');
+
+function isSensitive(title, description) {
+  return SENSITIVE_PATTERN.test(`${title || ''} ${description || ''}`);
+}
 
 function iso(ms) {
   return new Date(ms).toISOString();
@@ -70,6 +87,7 @@ class ListStore {
     this.refreshing = null;
     this.stopped = false;
     this.failures = 0;
+    this.emptyStreak = 0;
     this.abort = new AbortController();
   }
 
@@ -172,7 +190,10 @@ class ListStore {
       firstSeen: object.firstSeen,
       lastSeen: object.lastSeen,
       removedAt: object.removedAt,
-      state: this.stateOf(object, nowMs)
+      state: this.stateOf(object, nowMs),
+      sensitive: isSensitive(object.title, object.description),
+      // Europol ne publie pas de titre (seulement la référence) : le nôtre est déduit de la question de police.
+      titleGuessed: object.program === 'europol'
     };
   }
 
@@ -490,6 +511,11 @@ class ListStore {
     return { ok: true };
   }
 
+  // Un programme importable sans aucun objet actif : la liste est vide pour les visiteurs.
+  hasEmptyProgram() {
+    return this.programs.some((def) => !def.linkOnly && this.activeObjects(def).length === 0);
+  }
+
   async refreshAll({ startup = false } = {}) {
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
@@ -499,14 +525,20 @@ class ListStore {
           if (this.stopped) break;
           if (def.linkOnly) continue;
           const meta = this.meta.get(def.id);
-          // Au démarrage, ne pas harceler les sites officiels si le serveur redémarre en boucle.
-          if (startup && meta.lastTry && this.now() - Date.parse(meta.lastTry) < STARTUP_MIN_GAP_MS) continue;
+          // Au démarrage, ne pas harceler les sites officiels si le serveur redémarre en boucle, mais
+          // seulement quand on a déjà des données à servir : une liste vide ne justifie jamais d'attendre.
+          if (startup && meta.lastTry && this.now() - Date.parse(meta.lastTry) < STARTUP_MIN_GAP_MS && this.activeObjects(def).length > 0) {
+            // Dernière tentative récente mais ratée : on la compte comme un échec pour retenter plus tôt.
+            if (meta.status !== 'ok') anyFailure = true;
+            continue;
+          }
           const result = await this.refreshProgram(def);
           if (result && !result.ok) anyFailure = true;
         }
         this.generatedAt = iso(this.now());
         this.dirty = true;
         this.failures = anyFailure ? this.failures + 1 : 0;
+        this.emptyStreak = this.hasEmptyProgram() ? this.emptyStreak + 1 : 0;
         await this.save();
       } finally {
         this.refreshing = null;
@@ -519,16 +551,19 @@ class ListStore {
     const jitter = (this.random() * 2 - 1) * REFRESH_JITTER_MS;
     let delay = REFRESH_EVERY_MS + jitter;
     if (this.failures > 0) delay = Math.min(delay, Math.min(30 * MINUTE * 2 ** (this.failures - 1), REFRESH_EVERY_MS));
+    if (this.emptyStreak > 0) {
+      // Liste vide : nouvelle tentative rapide (2 min, 4, 8, puis 15 min), avec ±20 % d'aléa.
+      const retry = Math.min(EMPTY_RETRY_BASE_MS * 2 ** (this.emptyStreak - 1), EMPTY_RETRY_MAX_MS);
+      delay = Math.min(delay, retry * (0.8 + 0.4 * this.random()));
+    }
     return Math.max(MINUTE, Math.round(delay));
   }
 
   start({ refreshOnStart = true } = {}) {
     this.stopped = false;
-    if (refreshOnStart) {
-      this.refreshAll({ startup: true }).catch((error) => this.log.error('refresh_crashed', { reason: error.message }));
-    }
     const schedule = () => {
       if (this.stopped) return;
+      clearTimeout(this.timer);
       this.timer = setTimeout(async () => {
         try {
           await this.refreshAll();
@@ -540,6 +575,13 @@ class ListStore {
       this.timer.unref?.();
     };
     schedule();
+    if (refreshOnStart) {
+      // La prochaine échéance dépend du résultat du premier rafraîchissement (échec, liste vide) :
+      // on la recalcule dès qu'il est fini, au lieu de garder les 6 h calculées avant de savoir.
+      this.refreshAll({ startup: true })
+        .catch((error) => this.log.error('refresh_crashed', { reason: error.message }))
+        .finally(() => schedule());
+    }
   }
 
   async stop() {
@@ -552,4 +594,4 @@ class ListStore {
   }
 }
 
-module.exports = { ListStore, NEW_WINDOW_MS, REMOVED_KEEP_MS, STALE_AFTER_MS, SNAPSHOT_FILE };
+module.exports = { ListStore, NEW_WINDOW_MS, REMOVED_KEEP_MS, STALE_AFTER_MS, SNAPSHOT_FILE, STARTUP_MIN_GAP_MS, isSensitive };

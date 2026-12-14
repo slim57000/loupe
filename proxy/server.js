@@ -22,6 +22,8 @@ const { createImageRouter } = require('./images');
 const { createLookup, createLookupRouter } = require('./lookup');
 
 const ROOT = path.join(__dirname, '..');
+const API_PATH = /^\/api(?:\/|$)/;
+const NO_PAGE_PATH = /^\/(?:api|vendor)(?:\/|$)/;
 
 const CSP_DIRECTIVES = {
   'default-src': ["'self'"],
@@ -50,6 +52,14 @@ function resolveVendorDirs() {
     // 4.0.0_best_int : modèle « best » en entiers, 2,9 Mo au lieu de 11 Mo, même précision pratique.
     lang: locate('@tesseract.js-data/eng', '4.0.0_best_int')
   };
+}
+
+function listDirectories(directory) {
+  try {
+    return new Set(fs.readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name));
+  } catch {
+    return new Set();
+  }
 }
 
 function createServer(options = {}) {
@@ -85,7 +95,7 @@ function createServer(options = {}) {
     now: options.now,
     log
   });
-  const lookup = options.lookup || createLookup({ fetchImpl, minIntervalMs: options.lookupIntervalMs });
+  const lookup = options.lookup || createLookup({ fetchImpl, minIntervalMs: options.lookupIntervalMs, ...options.lookupOptions });
 
   const app = express();
   app.disable('x-powered-by');
@@ -108,10 +118,11 @@ function createServer(options = {}) {
     res.set('Cache-Control', 'no-store').json({ ok: true });
   });
 
-  function makeLimiter(limit) {
+  function makeLimiter(limit, { skip } = {}) {
     return rateLimit({
       windowMs: 60_000,
       limit,
+      skip,
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       handler: (req, res) => {
@@ -123,21 +134,28 @@ function createServer(options = {}) {
   }
   // Le limiteur passe AVANT tout le reste : un client refusé n'a jamais son corps lu.
   // (Aucun analyseur de corps n'existe ici : ce serveur n'a aucune route POST.)
-  app.use(makeLimiter(config.rateLimit * 10));
+  // Les fichiers de l'interface (GET/HEAD hors /api) ont leur propre plafond, large : une page revalide
+  // une trentaine de fichiers à chaque visite, ils ne doivent pas épuiser le quota de l'API sur une IP partagée.
+  const isStaticRequest = (req) => (req.method === 'GET' || req.method === 'HEAD') && !API_PATH.test(req.path);
+  app.use(makeLimiter(config.rateLimit * 10, { skip: isStaticRequest }));
+  app.use(makeLimiter(config.rateLimit * 50, { skip: (req) => !isStaticRequest(req) }));
   app.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD') return next();
     return res.status(405).set({ Allow: 'GET, HEAD', 'Cache-Control': 'no-store' }).json({ error: 'method_not_allowed' });
   });
 
   // Images : leur propre compteur (une liste en charge plusieurs d'un coup) et leur propre plafond.
-  const imageGate = createGate({ max: 8, maxQueue: 24 });
+  // 8 relais en parallèle au total, 16 en attente au plus et jamais plus de 6 s (sinon 503) ; un même
+  // visiteur n'en occupe que 3 à la fois (voir images.js).
+  const imageGate = createGate({ max: 8, maxQueue: 16, maxWaitMs: 6000, ...options.imageGate });
   app.use(createImageRouter({
     store,
     policy: imagePolicy,
     gate: imageGate,
     limiter: makeLimiter(config.rateLimit * 4),
     log,
-    fetchImpl
+    fetchImpl,
+    ...options.images
   }));
 
   app.use('/api', makeLimiter(config.rateLimit));
@@ -170,10 +188,22 @@ function createServer(options = {}) {
     setHeaders: (res) => res.set('Cache-Control', 'no-cache')
   }));
 
-  // Page d'accueil pour toute adresse « de page » (sans extension), 404 sinon.
+  // Page d'accueil pour « / » et pour toute adresse « de page » : sans point, hors /api et /vendor, et qui n'est
+  // pas un dossier de l'interface. Tout le reste (fichier absent, /api/*, /vendor/*, chemin piégé) : 404.
+  const assetDirs = listDirectories(publicDir);
+  function isPagePath(req) {
+    if (NO_PAGE_PATH.test(req.path)) return false;
+    let decoded;
+    try {
+      decoded = decodeURIComponent(req.path);
+    } catch {
+      return false;
+    }
+    if (decoded.includes('.') || [...decoded].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return false;
+    return !assetDirs.has(decoded.split('/')[1]);
+  }
   app.use((req, res, next) => {
-    const wantsPage = !req.path.split('/').pop().includes('.') && !req.path.startsWith('/vendor/') && req.accepts('html');
-    if (!wantsPage) return next();
+    if (!isPagePath(req) || !req.accepts('html')) return next();
     return res.sendFile('index.html', { root: publicDir, headers: { 'Cache-Control': 'no-cache' } }, (error) => {
       if (error) next();
     });
@@ -183,6 +213,12 @@ function createServer(options = {}) {
   });
   // eslint-disable-next-line no-unused-vars
   app.use((error, req, res, next) => {
+    // Adresse mal encodée (« %E0%A4%A »), ou toute erreur 4xx portée par Express : la faute est celle du client.
+    const status = Number(error.status || error.statusCode);
+    if (error instanceof URIError || (status >= 400 && status < 500)) {
+      if (res.headersSent) return res.destroy();
+      return res.status(status >= 400 && status < 500 ? status : 400).set('Cache-Control', 'no-store').json({ error: 'bad_request' });
+    }
     log.error('request_failed', { reason: error.code || error.name || 'error' });
     if (res.headersSent) return res.destroy();
     return res.status(500).set('Cache-Control', 'no-store').json({ error: 'server_error' });
@@ -238,7 +274,7 @@ function createServer(options = {}) {
     server = null;
   }
 
-  return { app, store, lookup, config, init, listen, close, address: () => server?.address() ?? null };
+  return { app, store, lookup, config, imageGate, init, listen, close, address: () => server?.address() ?? null };
 }
 
 async function main() {

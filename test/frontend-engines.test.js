@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -119,6 +120,37 @@ test('queries: words read give a plain search and a quoted phrase', async () => 
   assert.match(phrase.text, /^".+"$/);
   assert.deepEqual(buildQueries({}), []);
   assert.deepEqual(buildQueries(undefined), []);
+});
+
+test('queries: the description of the police is never used, only the cleaned title', async () => {
+  const { buildQueries } = await lib('queries.js');
+  const queries = buildQueries({ title: 'Flag and/or Tapestry', description: 'Do you recognize this flag or tapestry hanging behind the TV' });
+  assert.deepEqual(queries.map((q) => q.text), ['Flag Tapestry']);
+  // nothing plausible: no search at all, never an absurd one
+  assert.deepEqual(buildQueries({ title: 'Can you identify this?', description: 'Have you seen this object?' }), []);
+  assert.deepEqual(buildQueries({ description: 'Is this logo familiar to you? Are you able to identify the depicted logo?' }), []);
+});
+
+test('queries: words read by the machine wait for the volunteer to check them', async () => {
+  const { buildQueries } = await lib('queries.js');
+  const read = { title: 'Logo', words: 'ZORVEX\nSPORT' };
+  assert.deepEqual(buildQueries({ ...read, wordsChecked: false }).map((q) => q.id), ['title']);
+  assert.ok(buildQueries({ ...read, wordsChecked: true }).map((q) => q.id).includes('words'));
+  assert.equal(buildQueries({ title: 'Logo', brand: 'Zorvex' })[0].text, 'Zorvex Logo');
+});
+
+test('queries: every title of the test list gives a plausible search (no police sentence words)', async () => {
+  const { buildQueries } = await lib('queries.js');
+  const snapshot = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'e2e', 'snapshot.json'), 'utf8'));
+  assert.ok(snapshot.objects.length >= 16);
+  for (const object of snapshot.objects) {
+    const queries = buildQueries({ title: object.title, description: object.description });
+    assert.ok(queries.length >= 1, object.title);
+    for (const query of queries) {
+      assert.doesNotMatch(query.text, /\b(have|you|familiar|recogni[sz]e|identify|depicted|details|provide|hanging|behind|information)\b/i, `${object.title} -> ${query.text}`);
+      assert.ok(query.text.length <= 90);
+    }
+  }
 });
 
 test('country names from public data are turned into codes, so they can be shown in the reader\'s language', async () => {

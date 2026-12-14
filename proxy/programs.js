@@ -1,6 +1,8 @@
 'use strict';
 
 // Les quatre programmes du contrat (docs/ARCHITECTURE.md). Les identifiants sont stables.
+// Tout texte d'agence ou de pays renvoyé par l'API est en ANGLAIS (l'interface le traduit si besoin,
+// et le message envoyé à l'agence est toujours rédigé en anglais).
 
 const { parseTraceObject, parseIdentify2Protect } = require('./parsers');
 
@@ -27,7 +29,7 @@ const PROGRAMS = [
   {
     id: 'dhs',
     name: 'Identify2Protect',
-    agency: 'DHS / HSI (États-Unis)',
+    agency: 'DHS / HSI (United States)',
     region: 'US',
     pageUrl: 'https://www.dhs.gov/know2protect/identify2protect',
     linkOnly: false,
@@ -59,7 +61,7 @@ const PROGRAMS = [
   },
   {
     id: 'accce',
-    name: 'Trace an Object (Australie)',
+    name: 'Trace an Object (Australia)',
     agency: 'ACCCE / AFP',
     region: 'AU',
     pageUrl: 'https://www.accce.gov.au/',

@@ -28,7 +28,7 @@ const IMAGES = {
   '27-0001': '/ok.png'
 };
 
-async function setup(t, { env = {}, extraRoutes = {} } = {}) {
+async function setup(t, { env = {}, extraRoutes = {}, serverOptions = {} } = {}) {
   const hits = [];
   const upstream = [];
   const send = (type, body) => (req, res) => {
@@ -75,7 +75,7 @@ async function setup(t, { env = {}, extraRoutes = {} } = {}) {
   });
   const dir = await tempDir();
   const seed = await writeSeed(dir, host.host, IMAGES, { removed: ['C60606025'] });
-  const server = await startTestServer({ seed, env: { LOUPE_TEST_IMAGE_HOST: host.host, RATE_LIMIT: '1000', ...env } });
+  const server = await startTestServer({ seed, env: { LOUPE_TEST_IMAGE_HOST: host.host, RATE_LIMIT: '1000', ...env }, ...serverOptions });
   t.after(async () => {
     await server.close();
     await host.close();
@@ -256,6 +256,30 @@ test('relais : visiteur parti => requête amont interrompue', async (t) => {
   assert.equal(upstreamClosed, true, 'le relais a abandonné la requête amont');
 });
 
+// Remplit le magasin d'objets dont l'image vient de `path` sur l'hôte d'images de test.
+function addObjects(server, count, path, prefix = 'c') {
+  const base = server.store.getObject('europol-c11112025');
+  const ids = [];
+  for (let index = 0; index < count; index += 1) {
+    const id = `europol-${prefix}${String(index).padStart(8, '0')}`;
+    server.store.objects.set(id, { ...base, id, imageUrl: `http://${server.config.testImageHost}${path}?${prefix}${index}` });
+    ids.push(id);
+  }
+  return ids;
+}
+
+// GET sur le serveur de test avec une adresse IP de visiteur simulée (le proxy loopback est de confiance).
+function getAs(server, ip, id, agent) {
+  return new Promise((resolve) => {
+    const request = http.get(`${server.base}/api/objects/${id}/image`, { agent, headers: { 'X-Forwarded-For': ip } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers }));
+    });
+    request.on('error', () => resolve({ status: 0, headers: {} }));
+    return request;
+  });
+}
+
 test('relais : plafond de concurrence, au-delà de la file => 503 avec Retry-After', async (t) => {
   const waiting = [];
   const { server } = await setup(t, {
@@ -264,24 +288,18 @@ test('relais : plafond de concurrence, au-delà de la file => 503 avec Retry-Aft
       '/slow.png': (req, res) => { waiting.push(res); }
     }
   });
-  const base = server.store.getObject('europol-c11112025');
-  for (let index = 0; index < 40; index += 1) {
-    const id = `europol-c${String(index).padStart(8, '0')}`;
-    server.store.objects.set(id, { ...base, id, imageUrl: `http://${server.config.testImageHost}/slow.png?${index}` });
-  }
+  const ids = addObjects(server, 40, '/slow.png');
   const agent = new http.Agent({ keepAlive: false, maxSockets: 100 });
+  // 40 visiteurs différents : seul le plafond global joue ici (voir le test suivant pour un même visiteur)
   const results = [];
-  const requests = Array.from({ length: 40 }, (_, index) => new Promise((resolve) => {
-    const id = `europol-c${String(index).padStart(8, '0')}`;
-    http.get(`${server.base}/api/objects/${id}/image`, { agent }, (res) => {
-      res.resume();
-      res.on('end', () => { results.push(res.statusCode); resolve(res.headers); });
-    }).on('error', () => resolve({}));
+  const requests = ids.map((id, index) => getAs(server, `203.0.113.${index + 1}`, id, agent).then((answer) => {
+    results.push(answer.status);
+    return answer.headers;
   }));
-  // 8 en cours + 24 en file = 32 acceptées ; les 8 suivantes sont refusées tout de suite
+  // 8 en cours + 16 en file = 24 acceptées ; les 16 suivantes sont refusées tout de suite
   const deadline = Date.now() + 3000;
-  while (results.filter((status) => status === 503).length < 8 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
-  assert.equal(results.filter((status) => status === 503).length, 8);
+  while (results.filter((status) => status === 503).length < 16 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(results.filter((status) => status === 503).length, 16);
   // libère les requêtes amont une par une jusqu'à ce que tout soit terminé
   const release = setInterval(() => {
     while (waiting.length) waiting.shift().writeHead(200, { 'Content-Type': 'image/png' }).end(PNG_1X1);
@@ -289,8 +307,151 @@ test('relais : plafond de concurrence, au-delà de la file => 503 avec Retry-Aft
   const headers = await Promise.all(requests);
   clearInterval(release);
   agent.destroy();
-  assert.equal(results.filter((status) => status === 200).length, 32);
+  assert.equal(results.filter((status) => status === 200).length, 24);
   assert.ok(headers.some((entry) => entry['retry-after'] === '3'));
+});
+
+test('relais : un seul visiteur ne peut pas saturer le relais (au plus N flux à la fois, puis file courte, puis 429)', async (t) => {
+  const waiting = [];
+  const { server } = await setup(t, {
+    serverOptions: { images: { perIpMax: 2, perIpQueue: 1 } },
+    extraRoutes: { '/slow.png': (req, res) => { waiting.push(res); } }
+  });
+  const slow = addObjects(server, 4, '/slow.png');
+  const agent = new http.Agent({ keepAlive: false, maxSockets: 100 });
+  const attacker = '198.51.100.7';
+  const answers = slow.map((id) => getAs(server, attacker, id, agent));
+  // 2 en cours, 1 en file : la 4e est refusée aussitôt (429 + Retry-After), sans toucher à l'amont
+  const refused = await Promise.race(answers);
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers['retry-after'], '2');
+  // un AUTRE visiteur est servi tout de suite, pendant que les 3 premières requêtes sont toujours bloquées
+  const other = await getAs(server, '192.0.2.44', 'europol-c11112025', agent);
+  assert.equal(other.status, 200);
+  assert.equal(server.imageGate.stats().active, 2, 'le visiteur lent n\'occupe que 2 emplacements du relais');
+  // libération : tout le monde finit par être servi (les 2 en cours, puis la 3e en file)
+  const release = setInterval(() => {
+    while (waiting.length) waiting.shift().writeHead(200, { 'Content-Type': 'image/png' }).end(PNG_1X1);
+  }, 20);
+  const done = await Promise.all(answers);
+  clearInterval(release);
+  agent.destroy();
+  assert.deepEqual(done.map((answer) => answer.status).sort(), [200, 200, 200, 429]);
+});
+
+test('relais : flux amont muet => coupé après le délai d\'inactivité, l\'emplacement est libéré', async (t) => {
+  const upstreamClosed = [];
+  const { server } = await setup(t, {
+    serverOptions: { images: { idleTimeoutMs: 250, headerTimeoutMs: 250 } },
+    extraRoutes: {
+      '/stall.png': (req, res) => {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.write(PNG_1X1.subarray(0, 20)); // quelques octets valides, puis le silence
+        req.on('close', () => upstreamClosed.push('stall'));
+      },
+      '/silent.png': (req, res) => {
+        // jamais d'en-têtes
+        req.on('close', () => upstreamClosed.push('silent'));
+      }
+    }
+  });
+  const [stall] = addObjects(server, 1, '/stall.png', 'a');
+  const [silent] = addObjects(server, 1, '/silent.png', 'b');
+
+  const started = Date.now();
+  const response = await server.get(`/api/objects/${stall}/image`);
+  assert.equal(response.status, 200);
+  await assert.rejects(() => response.arrayBuffer(), 'le flux est coupé avant la fin');
+  assert.ok(Date.now() - started < 3000, `coupé en ${Date.now() - started} ms`);
+
+  const noHeaders = await server.get(`/api/objects/${silent}/image`);
+  assert.equal(noHeaders.status, 504);
+  assert.deepEqual(await noHeaders.json(), { error: 'timeout' });
+
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(upstreamClosed.sort(), ['silent', 'stall'], 'les deux connexions amont sont fermées');
+  assert.deepEqual(server.imageGate.stats(), { active: 0, waiting: 0 });
+});
+
+test('relais : lecteur trop lent (ne lit rien) => coupé, l\'emplacement est libéré', async (t) => {
+  let upstreamClosed = false;
+  const block = Buffer.alloc(64 * 1024);
+  const { server } = await setup(t, {
+    serverOptions: { images: { idleTimeoutMs: 300 } },
+    extraRoutes: {
+      '/big.png': (req, res) => {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.write(PNG_1X1);
+        let sent = 0;
+        const pump = () => {
+          while (sent < 9 * 1024 * 1024) {
+            sent += block.length;
+            if (!res.write(block)) return res.once('drain', pump);
+          }
+          return res.end();
+        };
+        req.on('close', () => { upstreamClosed = true; sent = Infinity; });
+        pump();
+      }
+    }
+  });
+  const [id] = addObjects(server, 1, '/big.png');
+  // le visiteur ouvre la connexion puis ne lit plus rien du tout
+  const socket = require('node:net').connect(server.port, '127.0.0.1');
+  await new Promise((resolve) => socket.once('connect', resolve));
+  socket.pause();
+  socket.write(`GET /api/objects/${id}/image HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`);
+  const deadline = Date.now() + 4000;
+  while ((!upstreamClosed || server.imageGate.stats().active > 0) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  socket.destroy();
+  assert.equal(upstreamClosed, true, 'amont fermé');
+  assert.equal(server.imageGate.stats().active, 0, 'emplacement libéré malgré un visiteur qui ne lit plus');
+});
+
+test('relais : requêtes abandonnées pendant l\'attente => elles ne partent jamais vers l\'amont', async (t) => {
+  const waiting = [];
+  const { server } = await setup(t, {
+    env: { RATE_LIMIT: '100000' },
+    serverOptions: { imageGate: { max: 1, maxQueue: 20, maxWaitMs: 0 } },
+    extraRoutes: { '/slow.png': (req, res) => { waiting.push(res); } }
+  });
+  const ids = addObjects(server, 12, '/slow.png');
+  const agent = new http.Agent({ keepAlive: false, maxSockets: 100 });
+  const controllers = ids.map(() => new AbortController());
+  const calls = ids.map((id, index) => fetch(`${server.base}/api/objects/${id}/image`, { signal: controllers[index].signal, headers: { 'X-Forwarded-For': `203.0.113.${index + 1}` } }).catch(() => null));
+  const deadline = Date.now() + 3000;
+  while (waiting.length < 1 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(waiting.length, 1, 'une seule requête a franchi la file');
+  // les 11 autres visiteurs partent pendant qu'ils attendent
+  controllers.slice(1).forEach((controller) => controller.abort());
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(server.imageGate.stats(), { active: 1, waiting: 0 }, 'la file est vide');
+  // la première se termine : aucune requête abandonnée ne démarre derrière
+  waiting.shift().writeHead(200, { 'Content-Type': 'image/png' }).end(PNG_1X1);
+  assert.equal((await calls[0]).status, 200);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(waiting.length, 0, 'aucune requête amont n\'est partie pour un visiteur déjà parti');
+  agent.destroy();
+});
+
+test('relais : attente en file limitée (refus 503 au-delà du délai d\'attente)', async (t) => {
+  const waiting = [];
+  const { server } = await setup(t, {
+    env: { RATE_LIMIT: '100000' },
+    serverOptions: { imageGate: { max: 1, maxQueue: 5, maxWaitMs: 200 } },
+    extraRoutes: { '/slow.png': (req, res) => { waiting.push(res); } }
+  });
+  const [first, second] = addObjects(server, 2, '/slow.png');
+  const holder = fetch(`${server.base}/api/objects/${first}/image`, { headers: { 'X-Forwarded-For': '203.0.113.1' } });
+  while (waiting.length < 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  const started = Date.now();
+  const refused = await fetch(`${server.base}/api/objects/${second}/image`, { headers: { 'X-Forwarded-For': '203.0.113.2' } });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.headers.get('retry-after'), '3');
+  assert.ok(Date.now() - started < 2000);
+  await refused.arrayBuffer();
+  waiting.shift().writeHead(200, { 'Content-Type': 'image/png' }).end(PNG_1X1);
+  await (await holder).arrayBuffer();
 });
 
 test('relais : limiteur dédié (4 x RATE_LIMIT par minute), 429 avec Retry-After', async (t) => {
