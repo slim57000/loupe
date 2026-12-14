@@ -3,18 +3,28 @@ services:
     build:
       context: .
       dockerfile: proxy/Dockerfile
-    image: phoenix57/loupe:latest
     restart: unless-stopped
     ports:
       - "127.0.0.1:3000:3000"
-    env_file:
-      - .env
+    # Liste explicite : seules ces variables entrent dans le conteneur (jamais tout le .env, qui peut
+    # contenir d'anciennes clés d'une version précédente). Le port interne reste 3000 (voir « ports »).
     environment:
       NODE_ENV: production
-      TRUST_PROXY: loopback, linklocal, uniquelocal
+      PORT: "3000"
+      RATE_LIMIT: ${RATE_LIMIT:-60}
+      TRUST_PROXY: ${TRUST_PROXY:-loopback, linklocal, uniquelocal}
+      DATA_DIR: /data
+    volumes:
+      # Snapshot des métadonnées uniquement (aucune image). Survit aux mises à jour.
+      - loupe_data:/data
     networks:
       - loupe-network
     stop_grace_period: 20s
+    mem_limit: 512m
+    pids_limit: 200
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -24,12 +34,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/healthz"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+    # Sonde de santé : celle du Dockerfile (proxy/healthcheck.js, en Node), une seule définition à maintenir.
 
   caddy:
     image: caddy:2-alpine
@@ -45,9 +50,13 @@ services:
       CADDY_DOMAIN: ${CADDY_DOMAIN}
     networks:
       - loupe-network
+    mem_limit: 256m
+    pids_limit: 200
+    # service_started et non service_healthy : Caddy ne dépend pas d'une sonde. Il démarre dès que le conteneur du
+    # serveur existe, répond 502 jusqu'à ce que celui-ci écoute (quelques secondes), puis relaie normalement.
     depends_on:
       loupe:
-        condition: service_healthy
+        condition: service_started
     logging:
       driver: json-file
       options:
@@ -60,5 +69,6 @@ networks:
   loupe-network:
 
 volumes:
+  loupe_data:
   caddy_data:
   caddy_config:

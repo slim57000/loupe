@@ -1,10 +1,16 @@
 {
   admin off
+  # HTTP/1.1 et HTTP/2 seulement : docker-compose.yml ne publie que 443/tcp (pas 443/udp), donc pas de HTTP/3 (QUIC),
+  # et Caddy n'annonce pas « Alt-Svc: h3 » à des navigateurs qui ne pourraient pas l'utiliser.
+  servers {
+    protocols h1 h2
+  }
 }
 
 {$CADDY_DOMAIN} {
+  # Ce site n'accepte aucun envoi : toutes les routes sont en lecture (GET).
   request_body {
-    max_size 16MB
+    max_size 64KB
   }
 
   reverse_proxy loupe:3000 {
@@ -14,12 +20,9 @@
     header_up X-Forwarded-Proto {scheme}
   }
 
+  # Les en-têtes de sécurité (HSTS, CSP, X-Frame-Options, Referrer-Policy, Permissions-Policy...) sont posés
+  # par le serveur Node, une seule fois : ne pas les répéter ici (Caddy les ajouterait en double).
   header {
-    Strict-Transport-Security "max-age=31536000; includeSubDomains"
-    X-Content-Type-Options "nosniff"
-    X-Frame-Options "DENY"
-    Referrer-Policy "strict-origin-when-cross-origin"
-    Permissions-Policy "camera=(), microphone=(), geolocation=()"
     -Server
   }
 

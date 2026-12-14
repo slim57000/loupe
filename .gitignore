@@ -1,4 +1,6 @@
 .env
+.env.*
+!.env.example
 node_modules
 npm-debug.log*
 .DS_Store
@@ -7,3 +9,4 @@ coverage
 *.log
 .idea
 .vscode
+data/

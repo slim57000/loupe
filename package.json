@@ -1,23 +1,26 @@
 {
   "name": "loupe",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Outil communautaire d’aide à l’identification d’objets et de détails pour signalements officiels",
+  "description": "Outil gratuit d'aide aux bénévoles : préparer une piste précise et sourcée à partir des images publiées par les autorités (Europol, DHS)",
   "scripts": {
-    "dev": "node proxy/server.js",
     "start": "node proxy/server.js",
-    "build": "node --check proxy/server.js && node --check public/app.js && node --check public/i18n.js && node --check public/theme.js && node --test test/*.test.js",
-    "lint": "node --check proxy/server.js && node --check public/app.js && node --check public/i18n.js && node --check public/theme.js",
-    "test": "node --test test/*.test.js"
+    "dev": "node --watch proxy/server.js",
+    "lint": "node test/tools/check-syntax.js",
+    "test": "node --test \"test/*.test.js\"",
+    "build": "npm run lint && npm test"
   },
   "engines": {
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "dotenv": "^16.6.1",
+    "@tesseract.js-data/eng": "^1.0.0",
     "express": "^5.1.0",
     "express-rate-limit": "^8.0.1",
     "helmet": "^8.1.0",
-    "node-html-parser": "^7.0.1"
-  }
+    "node-html-parser": "^9.0.22",
+    "tesseract.js": "^5.1.1",
+    "tesseract.js-core": "^5.1.1"
+  },
+  "license": "MIT"
 }
